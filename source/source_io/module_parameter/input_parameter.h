@@ -789,6 +789,14 @@ struct Input_para
     bool constraint_trust_carry_jacobian = false;
     bool constraint_budget_freeze = true;
     bool constraint_warm_start_running = true;
+    // M5: DASSP diagnostics.  Opt-in and observation-only: appends
+    // condM/rank/dropRes/muGauge to the constraint audit line; never changes
+    // mu, the energies or the convergence decision (default off = byte-
+    // identical legacy output).  rcond is the rank-revealing cut used to
+    // identify constraint directions that the fragment overlap makes
+    // uncontrollable (inf when exactly singular).
+    bool constraint_dassp_diag = false;
+    double constraint_dassp_rcond = 1.0e-6;
 
     // Module A (M1, plan 2026-10-20): passive dipole reporting alongside the
     // Becke fragment charges.  Pure observation; never enters the loop logic.

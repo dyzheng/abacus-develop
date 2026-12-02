@@ -8,6 +8,13 @@
 > **横向对比综述（公式+机制+实测）**：`local-moment-constraint-algorithms-review.md`。
 > **完整演进综述（2026-05-17→今，DeltaSpin→DeltaP→Allocation→MBIS）**：`constraint-algorithms-complete-review.md`。
 > **优势论证 + 开发/测试路线**：`mbis-why-better-and-roadmap.md`。
+>
+> **DASSP 收敛探索（M0–M5，公式/代码/测试/改进/再分析）单一完整报告**：
+> `2026-11-30-mbis-dassp-complete-algorithm-report.md`（分轮：
+> `-m0-exploration`、`-m1-real-w`、`-m2-licq`、`-m3a-projection-core`、
+> `-m3b-loop-diagnostics`、`-m4-e2e-diagnostic`、`-m4full-e2e`、`-m5-input-and-audit`）。
+> 生产开关：`constraint_dassp_diag`（默认关）/`constraint_dassp_rcond`；
+> 结论：真实 MBIS `condM≈1–3`、`dropRes≈0`，诊断零扰动；小能隙保证需密度层单环驱动（未落地）。
 
 
 ## 2026-11-18 固定 μ / 带电约束验证（补充）

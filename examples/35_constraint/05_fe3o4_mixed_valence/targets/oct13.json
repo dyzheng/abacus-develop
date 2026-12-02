@@ -1,0 +1,1 @@
+{"constraints": [{"type": "charge", "target": 26.0, "atoms": [0, 1]}, {"type": "charge", "target": 14.0, "atoms": [2]}, {"type": "charge", "target": 39.0, "atoms": [3, 4, 5]}]}

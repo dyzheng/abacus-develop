@@ -1685,6 +1685,30 @@ Manual override is allowed: if sc_acceleration_mode is explicitly set, it takes 
         this->add_item(item);
     }
     {
+        Input_Item item("constraint_dassp_diag");
+        item.annotation = "report DASSP Gram conditioning in the constraint audit";
+        item.category = "Constraint";
+        item.type = "Boolean";
+        item.description = "Opt-in, observation-only DASSP diagnostics. When true, the constraint audit line additionally reports condM (condition number of the real-space constraint Gram M_ab=int w_a w_b), rank (controllable directions at constraint_dassp_rcond), dropRes (the part of the target residual that the fragment overlap makes uncontrollable) and muGauge (the multiplier with its partition-of-unity common shift removed). It never changes mu, the energies or the convergence decision; false (default) keeps the legacy output byte-identical.";
+        item.default_value = "False";
+        item.unit = "";
+        item.availability = "constraint is true";
+        read_sync_bool(input.constraint_dassp_diag);
+        this->add_item(item);
+    }
+    {
+        Input_Item item("constraint_dassp_rcond");
+        item.annotation = "rank-revealing cut for the DASSP diagnostic";
+        item.category = "Constraint";
+        item.type = "Real";
+        item.description = "Relative singular-value cut for the DASSP diagnostic's rank-revealing Gram solve. Directions with |lambda| < rcond*max|lambda| are treated as uncontrollable (dropped from rank, their residual reported in dropRes). Only used when constraint_dassp_diag=true. Default 1e-6; a real-MBIS run typically shows condM of a few, far below any meaningful cut.";
+        item.default_value = "1.0e-6";
+        item.unit = "";
+        item.availability = "constraint_dassp_diag is true";
+        read_sync_double(input.constraint_dassp_rcond);
+        this->add_item(item);
+    }
+    {
         Input_Item item("constraint_inner_thr");
         item.annotation = "drho gate for the INNER mu schedule";
         item.category = "Constraint";

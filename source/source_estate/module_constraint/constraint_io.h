@@ -78,6 +78,9 @@ struct ConstraintConfig
     // FD response layer (allocation): full-space Jacobian seed via SCF probes.
     bool alloc_fd_jacobian = false;
     double alloc_fd_step = 0.005; // Ry
+    // M5: DASSP diagnostics (observation-only; default off = legacy output).
+    bool dassp_diag = false;
+    double dassp_rcond = 1.0e-6;
 };
 
 enum class ConfigStatus

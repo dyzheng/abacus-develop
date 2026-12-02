@@ -1,0 +1,76 @@
+# Fe3O4 mixed-valence MBIS constraint test (LCAO + DFT+U)
+
+Purpose: test whether the MBIS charge constraint can stabilize two
+different valence states of the **same element** (Fe2+/Fe3+) in a
+chemically meaningful mixed-valence oxide, and how the magnetization
+changes with the target charge state.
+
+## Structure
+
+- Magnetite Fe3O4 primitive cell (spinel, 14 atoms: 6 Fe + 8 O).
+- Fe sites:
+  - atoms 0,1: tetrahedral Fe3+ (4 O neighbors);
+  - atoms 2,3: octahedral Fe2+ (6 O neighbors);
+  - atoms 4,5: octahedral Fe3+ (6 O neighbors);
+  - atoms 6-13: O.
+- Fe-O distances: tetrahedral ~1.889 A, octahedral ~2.059 A.
+- Initial magnetic moments: tetrahedral Fe3+ down (-5 muB),
+  octahedral Fe2+/Fe3+ up (+4/+5 muB); O zero.
+- Pseudopotentials: `Fe.upf` (z_valence=16), `O.upf` (z_valence=6);
+  `nelec=144`, `nbands=80`.
+
+## Why LCAO + DFT+U
+
+The PW DFT+U path with the available ONCV PPs segfaults at
+initialization in this build. LCAO DFT+U is supported and tested
+(`tests/03_NAO_multik/scf_u_spin4`), so this case uses LCAO + U(Fe)=4 eV.
+The MBIS constraint and `out_mul` (Mulliken charges/moments) are used
+to monitor the Fe valence and magnetization.
+
+## MBIS targets
+
+Targets are valence counts for the 16-valence Fe PP:
+
+- Fe3+ -> 13; Fe2+ -> 14;
+- O complement is whatever remains of nelec=144;
+- nominal inverse spinel: tet 13, oct 14/14, oct 13/13.
+
+Target sets are in `targets/`:
+
+| file | tet | oct (atoms 2,3 / 4,5) | meaning |
+|---|---|---|---|
+| nominal.json | 13,13 | 14,14 / 13,13 | inverse spinel |
+| all_fe3.json | 13,13 | 13,13 / 13,13 | all Fe3+ |
+| all_fe2.json | 14,14 | 14,14 / 14,14 | all Fe2+ |
+| oct31.json | 13,13 | 14,14 / 14,13 | 3 Fe2+ + 1 Fe3+ oct |
+| oct13.json | 13,13 | 14,13 / 13,13 | 1 Fe2+ + 3 Fe3+ oct |
+| avg135.json | 13,13 | 13.5 x4 | average oct |
+| tet_fe2.json | 14,14 | 14,14 / 13,13 | tet Fe2+ |
+
+The formal targets need not be exactly reachable; MBIS is a density
+partition, not a quantum number.
+
+## Workflow
+
+1. `run_free.sh`: free reference PBE+U, nspin2, `nupdown=0`
+   (no spin constraint), `init_chg atomic`.
+2. `run_all_targets.sh`: for each target set, copy the reference
+   restart and run the MBIS-constrained LCAO+U SCF.
+3. Inspect `run_*/OUT.fe3o4_mbis/running_scf.log`:
+   - `CONSTRAINT_AUDIT` q for the Fe groups;
+   - `Total magnetism` / `Absolute magnetism`;
+   - `E_Fermi_up/dw`, gap;
+   - `!FINAL_ETOT_IS`.
+4. Inspect `run_*/OUT.fe3o4_mbis/mulliken.txt` for local Fe
+   charges/moments (out_mul=1).
+
+## Caveats
+
+- Gamma-only exploratory test; production Fe3O4 needs a k-mesh.
+- U(Fe)=4 eV is a starting point; U sensitivity should be checked.
+- The Fe2+/Fe3+ assignment is an initial/valence model, not a proof of
+  the physical charge order.
+- `nupdown=0`: no spin constraint. Do not use nupdown to force the
+  answer; the point is to test the MBIS charge constraint itself.
+- MBIS cutoff 12 Bohr and target values are initial; adjust if the
+  Fe/O pro-density is truncated.

@@ -8295,3 +8295,211 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
   加速随 MBIS 成本和 reference SCF 步数增长。
 - charge/spin 共用同一 deferral 分支；constrained 相仍冻结一次。
 - 文件：`2026-11-18-mbis-reference-deferral.md`、历史/日志。
+
+## 2026-11-30 (S6.98): DASSP 单环化多步计划 + M0 矩阵级原型
+
+- 依据 `约束DFT收敛的算法问题_刘歆方法体系调研与算法总结.md`，把"MBIS 借 DASSP
+  确保 SCF 收敛"拆成 M0–M5（矩阵原型→真实 MBIS 降维→网格密度→`mu_schedule=dassp`
+  →ABACUS e2e→鲁棒/工程）。
+- **M0 完成**：`tools/mbis_dassp_explore.py`（numpy-only）在 on-site KS 型非线性模型
+  上实现 DASSP 三步并对照"当前两层结构"（内层 SCF + 外层 FD-Newton）。
+  - DASSP 可行性每步 `~1e-17`，对齐 `~1e-8`、KKT `r1~1e-7` 收敛；gap=1e-9、
+    LICQ overlap=0.99 均成功。
+  - 内层足量收敛时：gap=1e-6 DASSP 少 5.03× eigh、LICQ 0.95 少 2.26×；但 gap=1e-3
+    DASSP 反而多 1.4×（1468 vs 1021）——成本优势非普适，需真实体系重测。内层预算
+    受限时两层法更省 eigh 但有 `~1e-4` 能量偏差。
+  - 非凸多解：DASSP 常落到比固定乘子参考更低的 KKT 点，印证"聚点/多解"。
+  - 负结果：光滑矩阵模型**未复现** CDFT 双环失败；需真实 KS 内层（M1/M3）。
+  - 建模 bug（已修）：rank-p 投影算符的 rank-1 约束值 `≥0`，负目标不可行 → μ 无界。
+- 未改 ABACUS 源码；`constraint_loop`/`mu_solver` 保持原状。
+- 文件：`tools/mbis_dassp_explore.py`、`2026-11-30-mbis-dassp-m0-exploration.md`、本日志。
+
+## 2026-11-30 (S6.99): MBIS-DASSP M1 真实 W（O3）降维模型
+
+- `tools/mbis_dassp_real.py`：真实 cube（O3 45³，N=18）→ MBIS 权重 → 79 维实
+  平面波基 → `W_A=∫w_A φφ`（DASSP 式 2.2）→ DASSP vs 两层法。未改源码。
+- **求和规则真实后果**（实测）：`Σ_A W_A=I`（1e-15）⇒ (i) 目标须 `Σb_A=Tr(Y)`;
+  (ii) **乘子有共同平移 gauge**：两层法 centered μ=`[0.6,0,-0.6]` 与 μ_ref 逐位一致，
+  raw shift `+0.69`。→ 输出约束力须去均值/声明零点。
+- 真实 Gram `M=Tr(W_A W_B)` 对清晰分片 `cond=4.07`，**不奇异**；`M` 奇异来自分片
+  重叠或把总电荷当额外约束（修正 M0 的默认担心）。
+- **DASSP 需调 β**：论文默认 β=20 在 n=79,p=18 **不收敛**（8000 步 align 9.5e-8）；
+  β=5 收敛（5170 步，feas 1.8e-15，gap_min 7.9e-3）。
+- **成本随非线性翻转**：U=0.15 两层法 eigh 少 3–7×；U=1.0 两层法 3150–4240 vs
+  DASSP 2393（DASSP 省 1.3–1.8×）。可行性 DASSP 恒 ~1e-15。
+- 多解：DASSP 常落不同 KKT 点（能量差仅模型非凸指示）。仍未复现 CDFT 双环失败
+  → 需重叠分片与小能隙（M2）+ 真实 KS 内层（M3/M4）。
+- 文件：`tools/mbis_dassp_real.py`、`2026-11-30-mbis-dassp-m1-real-w.md`、本日志。
+
+## 2026-11-30 (S6.100): MBIS-DASSP M2 重叠分片 / LICQ 与秩揭示投影
+
+- `tools/mbis_dassp_licq.py`：O3 网格 + 重叠高斯分片 `w_A=g_A/Σg`（POU），
+  σ=0.8→100 把 Gram `M_ab=∫w_a w_b` 的 `cond` 从 1.5 推到 **1.6e7**。
+- **Part A（网格仿射投影，目标=0↔1 转移 0.5 e）**：
+  - σ≤30：朴素/截断等价；σ=60/100 朴素 `|μ|~1e3–7e3`、投影后 `min ρ≈-1…-3`
+    （非物理负密度）却仍压代数约束到 `1e-10`；**秩揭示**（rcond=1e-6）把 `|μ|`
+    压到 O(10)/O(1)，并把不可分辨的 0.5 e 个体转移显式留成 `res=0.5`。
+  - **约束合并** {0,1}（σ=60）：`cond 2.1e6→4.5e5`，团体转移可行到 `2.7e-11`。
+  - 结论：重叠时个体布居不可独立控制；应用秩揭示/合并，**禁止对角 jitter**。
+- **Part B（端到端 DASSP，重叠 W，可行目标）**：`cond` 到 `4.8e4` 仍收敛
+  （feas~1e-15，r1~1e-8），截断与否差异小（低重叠 1089→966 步）；秩揭示是
+  "不可行/噪声目标 + 数值鲁棒"的保险，可行路径不受损。
+- 给 M3 的硬规则：`cond(M)>1e6` 切截断/合并；输出被丢弃方向残差；μ 去均值；
+  β 初值 5（非论文 20）；四指标（r1/r2/对齐/gap）监控。
+- 文件：`tools/mbis_dassp_licq.py`、`2026-11-30-mbis-dassp-m2-licq.md`、
+  `tools/mbis_dassp_explore.py`（+`solve_gram`/`rcond`）、本日志。未改源码。
+
+## 2026-11-30 (S6.101): MBIS-DASSP M3a 可移植投影/对偶核心（C++）
+
+- 架构判断：可观测量空间 DASSP 退化为阻尼对偶 = 现有 ALM；结构收益需密度层 X/Y
+  分裂（新 SCF 驱动）。故 M3 拆 M3a（核心）/M3b（接线）；M3a 完成。
+- 新增 header-only、仅 STL 的 `module_mbis_alm/dassp_projection.h`：
+  - `solve_gram_symmetric(M,rhs,rcond)`：对称 Jacobi 特征分解 + 截断逆（秩揭示）；
+  - `gauge_fix(mu)`：去共同平移（ΣW_A=I 的 gauge）；
+  - `adapt_beta(r1_prev,r1,r2_prev,r2)`：r2 停滞/r1 改善→×2，反之 ×0.5。
+- 自测 `tools/dassp_projection_test.cpp`（g++ 8.4，纯 main）**全 PASS**：
+  - 良态精确；合成近奇异朴素解 4e6、截断有界且残差=丢弃分量；
+  - **与 M2 真实 Gram（σ=60，cond 2.1e6）交叉验证**：C++ 截断 `max|μ|=55.98`、
+    `residual=0.4999`；Python `55.983/0.499929`；朴素 939。逐值一致。
+- 未改源码/构建；`constraint_loop`/`mu_solver` 不变。
+- 文件：`source/source_estate/module_mbis_alm/dassp_projection.h`、
+  `tools/dassp_projection_test.cpp`、`2026-11-30-mbis-dassp-m3a-projection-core.md`、本日志。
+
+## 2026-11-30 (S6.102): MBIS-DASSP M3b 约束循环诊断接入（默认关闭）
+
+- 新增 `module_constraint/constraint_dassp.h`（header-only）：`dassp_local_gram`
+  （`M_ab=dV Σ cw_a cw_b`，与观察量 Q 同构）、`dassp_condition`、`dassp_diagnose`
+  （秩揭示残差 + gauge μ，复用 M3a 核心）。
+- `constraint_loop.{h,cpp}`：新增 `print_dassp_diagnostics`，在 `print_audit_line`
+  末尾调用；**env-gated**（`ABA_CONSTRAINT_DASSP_DIAG`、`..._RCOND` 默认 1e-6），
+  只读 `wg_/Q_/targets_/mu_` 写日志，**不改 μ/能量/收敛**；Gram 走
+  `Parallel_Reduce::reduce_pool`（同 observer）。
+- 单测 `tools/constraint_dassp_test.cpp` **全 PASS**：清晰分片 cond 1.07、残差 2e-16；
+  重叠 σ=2 cond 5.48e7、dropRes 0.497；M2 实测 Gram cond 2.11e6、dropRes 0.4999、
+  rank 2；gauge [-1,0,1]。
+- 回归：重编 `MODULE_ESTATE_constraint_loop`，**58/58 PASSED**（env 未设与设了都过）。
+- 边界：单测夹具多为单约束且审计走 `ofs_running`，故 env-on 输出未在 gtest 中显示；
+  逻辑由独立单测验证。
+- 下一步：M3c（可选把秩揭示投影作用到乘子，默认关）/ M4 e2e。
+- 文件：`module_constraint/constraint_dassp.h`、`constraint_loop.{h,cpp}`、
+  `tools/constraint_dassp_test.cpp`、`2026-11-30-mbis-dassp-m3b-loop-diagnostics.md`、本日志。
+
+## 2026-11-30 (S6.103): MBIS-DASSP M4 真实密度诊断 e2e（二进制 e2e 阻塞记录）
+
+- **真实密度诊断（完成）**：O3 真实 MBIS 权重 → 网格 Gram
+  本征值 `[469.5, 932.4, 1210.3]`、**cond=2.578**；0↔1 转移与团体转移均
+  `dropRes~3e-16`、`rank=3`、`|μ|~1e-3` → **生产 MBIS 分片良态，守卫安静**
+  （与 M1 小基 cond≈4 一致）。对照 M2 人工重叠 σ=60：cond 2.1e6、dropRes 0.5。
+- **二进制 e2e 阻塞**：预编译 `bin/abacus_basic_ser`、`build_lts_gpu_debug/abacus`
+  均不含 MBIS（strings 计数 0）；`build_fix_cpu` 陈旧，reconfigure OK 但需
+  **582 个对象全量重编**，本会话未做。已给出干净构建 + 运行 Fe2 示例 + 读
+  `dassp diag` 的精确命令。
+- 设计含义：真实 MBIS 默认不触发 LICQ；守卫应默认开（多约束时廉价），以
+  `condM>1e6 或 dropRes>constraint_thr` 警示"目标不可独立实现"。
+- 文件：`2026-11-30-mbis-dassp-m4-e2e-diagnostic.md`、本日志。未新增代码。
+
+## 2026-11-30 (S6.104): MBIS-DASSP M4-full 全量构建 + 真实 e2e（Fe2/LiCl/Fe3O4）
+
+- **全量构建成功**：reconfigure + `cmake --build build_fix_cpu --target
+  abacus_basic_para -j8`，582 对象，EXIT=0；新二进制含 `dassp diag`/`constraint_mbis`。
+- 开 `ABA_CONSTRAINT_DASSP_DIAG=1` 跑真实输入：
+  - **Fe2（spin, PW）**：`condM=1.3201 rank=2 dropRes=0`；1 外步/35 SCF 收敛；
+    `FINAL_ETOT=-6753.407264935692 eV`，与历史 `-6753.407264934619` 差 ~1e-9 eV
+    → **诊断零扰动**。
+  - **LiCl+（charge, PW）**：`condM=3.406 rank=2 dropRes~1e-18`；9 外步/75 SCF；
+    `max_residual=4.99e-4`；`muGauge` 收敛到 `[-0.458,+0.458]`；ETOT `-633.807040762705 eV`。
+  - **Fe3O4（LCAO+U, m=3）**：`condM=1.118 rank=3 dropRes=0`（诊断正常）；但 200 步内
+    未收敛（residual 24.25，`constraint_start_constrained`+原子初猜）——已知混合价/强关联
+    难题，与 LICQ 无关。FeO 无已提交 MBIS 示例，用 Fe3O4 代表氧化物。
+- 结论：真实 MBIS `condM≈1.1–3.4`、`dropRes≈0` → 守卫安静、秩揭示默认不必开；
+  M2 的人工重叠（cond 1e6、dropRes 0.5）才是触发场景。诊断只读、可生产使用。
+- 文件：`2026-11-30-mbis-dassp-m4full-e2e.md`、本日志。
+
+## 2026-11-30 (S6.105): MBIS-DASSP M5 诊断开关转正式 INPUT + 审计字段
+
+- 新增 INPUT：`constraint_dassp_diag`（默认 false）、`constraint_dassp_rcond`
+  （默认 1e-6，`[0,1)` 守卫）；env `ABA_CONSTRAINT_DASSP_*` 保留为实验覆盖。
+- 诊断不再单独打印，而是把 `condM/rank/dropRes/muGauge` **追加到 CONSTRAINT_AUDIT
+  同一行**（仅开关打开时）；`constraint_loop` 的 `print_dassp_diagnostics` 改为
+  `dassp_diag_suffix()`。
+- 改动：`input_parameter.h`、`read_input_item_other.cpp`、`constraint_io.{h,cpp}`、
+  `constraint_loop.{h,cpp}`。
+- 验证：
+  - `MODULE_ESTATE_constraint_loop` **58/58 PASSED**；
+  - 主程序增量构建 **396 对象，EXIT=0**；
+  - Fe2 e2e（INPUT `constraint_dassp_diag 1`，无 env）：审计行出现
+    `condM=1.3201 rank=2 dropRes=0 muGauge=[0,0]`；关闭时 `grep condM=0`（legacy 不变）；
+    ON/OFF ETOT 差 ~1.1e-9 eV（SCF/OpenMP 噪声，诊断只读）。
+- 结论：真实 MBIS（Fe2/LiCl）`condM≈1.3–3.4`、`dropRes≈0`，默认无需秩揭示；诊断可
+  生产使用且零扰动。
+- 文件：上述源码、`2026-11-30-mbis-dassp-m5-input-and-audit.md`、本日志。
+
+## 2026-11-30 (S6.106): MBIS-DASSP 收尾——完整算法探索报告
+
+- 汇总 M0–M5（公式/代码/测试/改进/再分析）为单一完整报告
+  `2026-11-30-mbis-dassp-complete-algorithm-report.md`。
+- 关键结论不变：真实 MBIS 良态（`condM≈1–3`、`dropRes≈0`）；DASSP 可迁移价值 =
+  可行性诊断 + gauge + 秩揭示/合并 + β 经验；小能隙保证需密度层单环驱动（未落地）。
+- 生产件：`constraint_dassp_diag/rcond`（默认关、只读、并入审计）；核心
+  `dassp_projection.h`；58/58 回归 + 真实 e2e。
+- 已更新 `mbis-development-history.md` 索引指向本报告与分轮文档。
+- 文件：`2026-11-30-mbis-dassp-complete-algorithm-report.md`、历史索引、本日志。
+
+## 2026-11-30 (S6.107): 新体系扩展 L1——Si(100) slab + 电场/约束诊断
+
+- 目标拆分：L1 电子结构/约束响应（本轮做）、L2 声子（需 phonopy）、L3 热导率 κ
+  （需 ShengBTE/ML 势，本环境未装）。κ 未在本轮计算。
+- 用 ASE 构造 Si(100) slab（2 层、16 原子、反演对称、12 Å 真空），PW/PBE/ecut30、
+  Si_ONCV_PBE-1.0.upf。
+- **Case B（两表面片段电荷约束 + `constraint_dassp_diag`）**：3 外步/SCF 62 步
+  `CONVERGED`；`max_residual=2.97e-5`；`condM=1.1406 rank=2 dropRes≈3.4e-21
+  muGauge=[-0.01848,+0.01848]`；ETOT −1703.322478398936 eV。→ 新体系分片仍良态。
+- **Case A0/A1（零场 vs `efield_flag` 0.005）**：均 CONVERGED；ETOT
+  −1703.335177664698 vs −1703.44116937929 eV，ΔE≈−0.106 eV（示意性 sawtooth 场响应，
+  非收敛极化率）。
+- 观察：2 层 slab 悬键/表面态导致两半布居不对称（q 34.05 vs 29.94），与约束病态无关；
+  `total_charge=63.9998 vs nelec=64`（MBIS 真空尾小亏损，可用 remainder）。
+- 文件：`2026-11-30-mbis-dassp-l1-si-slab-efield.md`、总报告 §5.7、本日志。未改源码。
+
+## 2026-11-30 (S6.108): 对《补充测试清单 v2》的 MBIS 可准备度映射
+
+- 新增 `2026-11-30-mbis-supplementary-test-mapping.md`：总结 M0–M5/L1 + P0-2 实测，逐条
+  映射 T01–T32（✅可立即做 / 🟡原型可做 / 🟠需工具 / ❌阻塞）。
+- 现状判断：
+  - 结构/可行性/gauge（T01/T02/T04/T05/T16/T26/T32）就绪；
+  - 收敛机理（T08 χ、T09 相图、T13 停滞、T15 ρ）缺 → 只能写"部分"；
+  - MBIS 准确性：T19 已起步（P0-2：LiCl⁺ 同密度 MBIS/Becke/Hirshfeld 的 Li 电子数
+    2.025/2.827/2.751，ETOT 差 ~1e-9），但缺外部参考（T27）与 `E*(b)/μ(b)`；
+  - MBIS 特有 T17(`W[ρ]` 增益)/T18(滞后安全) 应优先补；
+  - DASSP 单环 vs 双层（真实 KS）仍未实现，不能评估"确保 SCF 收敛"硬主张。
+- P0-3 收敛 sweep 被用户中止（未完成，`/tmp/p3` 草稿未入库）。
+- 建议先做：T04→T02→T01→T26→T08；MBIS 特化先补 T17/T18/T19。
+- 文件：`2026-11-30-mbis-supplementary-test-mapping.md`、本日志。
+
+## 2026-11-30 (S6.109): MBIS 云端测试集 + 10s smoke + Bohrium(`lbg`) 提交套件
+
+- 新增 `cloud_tests/`：10 个算例（fe2/licl/fe3o4/h2o×3/pt_slab/si_slab×2/dipole），
+  `manifest.tsv`、`smoke.sh`、`run_all.sh`。
+- **10s smoke 全部通过（0/10 failures）**：Fe2 10s 内 DONE；其余正常启动、长算例超时（预期）。
+- `pip install bohr-cli` 在 PyPI **不可得**；官方 Bohrium CLI 为 **`lbg`**（1.2.29，
+  Home-page bohrium.dp.tech），已安装；`bohrium` SDK 因缺 `bohrium_api` 不可装。
+- 新增 `cloud_tests/lbg/`：`run_case.sh`、`submit_all.sh`、`job.template.json`、`README.md`；
+  `DRY_RUN=1` 已验证 10 个算例打包与 `job.json` 正确。
+- 真正提交仅差：`lbg config account` 登录 + `LBG_PROJECT_ID/IMAGE/MACHINE/PP_DIR`
+  四项；要 `condM/dropRes` 需上传自带二进制（`LBG_EXTRA_FILES=abacus_basic_para`）。
+- 文件：`cloud_tests/`、`2026-11-30-mbis-cloud-testset.md`、本日志。未改源码。
+
+## 2026-11-30 (S6.110): MBIS 云端提交配置（按 Bohr 模板，bohrium_vtnn）
+
+- 按 `可靠性测试设计集/generate_submission.py`+README 模板改造 `cloud_tests/`：
+  - `build_jobs.sh`：`cases/`→`jobs/<id>/`，自带 UPF/ORB、`pseudo_dir .`、约束算例加
+    `constraint_dassp_diag 1`、Fe3O4 `init_chg atomic`；
+  - 复制 `generate_submission.py`；新增 `generate.sh`（env→生成）、`.env.example`、`README.md`；
+  - 生成 `submit/`：10 个 `configs/*.json` + `create_group.sh/submit_all.sh/run_all.sh`+
+    `manifest.json`，命令 `OMP_NUM_THREADS=7 abacus |tee out.log`，`max_run_time=3600`，
+    脚本用 `/root/.bohrium/bohr ... -g GROUP_BID`。
+- **dry-run 验证**：临时 `group.env` 下 `DRY_RUN=1 submit_all.sh` 正确打印 10 条提交命令。
+- 镜像（用户打）需含本仓库 ABACUS（`constraint_dassp_diag`）；PP 随 jobs 自带，无需镜像内。
+- 本机无 `/root/.bohrium/bohr`、`lbg` 未登录 → 提交在 bohrium_vtnn 执行。
+- 文件：`cloud_tests/{build_jobs.sh,generate.sh,generate_submission.py,.env.example,README.md,
+  jobs/,submit/}`、`2026-11-30-mbis-cloud-submission-config.md`、本日志。

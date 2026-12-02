@@ -1780,6 +1780,18 @@ ConfigStatus configure_from_inputs(ConstraintConfig& cfg,
     cfg.progressive_scf = PARAM.inp.constraint_progressive_scf;
     cfg.mag_anchor = PARAM.inp.constraint_mag_anchor;
     cfg.mag_tol = PARAM.inp.constraint_mag_tol;
+    // M5: DASSP diagnostics (observation-only).  Guard the cut to a sane
+    // relative-singular-value range so a typo cannot silently disable or
+    // over-aggressively truncate the reported rank.
+    cfg.dassp_diag = PARAM.inp.constraint_dassp_diag;
+    cfg.dassp_rcond = PARAM.inp.constraint_dassp_rcond;
+    // Branch: invalid rank-revealing cut -> hard configuration error.
+    if (cfg.dassp_diag && (cfg.dassp_rcond < 0.0 || cfg.dassp_rcond >= 1.0))
+    {
+        error = "constraint_dassp_rcond must be in [0, 1) when "
+                "constraint_dassp_diag=true";
+        return ConfigStatus::ERROR;
+    }
     // Guard (E1): the magnetic anchor is a trust-region rejection policy;
     // without a radius there is no rollback mechanism to invoke.
     if (cfg.mag_anchor && !cfg.trust_region)

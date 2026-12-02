@@ -421,6 +421,12 @@ class ConstraintLoop
     void print_audit(const int iter);
     // Shared audit emitter: 'label' is "outer" / "inner" / "settle".
     void print_audit_line(const int iter, const int step, const char* label);
+    // Opt-in DASSP diagnostics (INPUT constraint_dassp_diag, env override
+    // ABA_CONSTRAINT_DASSP_DIAG for experiments): builds the real-space
+    // constraint Gram M_ab from the shared weights and returns an audit-line
+    // suffix with condM/rank/dropRes/muGauge.  Diagnostic only -- never
+    // changes mu, the energies or the convergence decision; empty when off.
+    std::string dassp_diag_suffix();
 
     ConstraintConfig cfg_;
     // Stage-A per-constraint list and the derived per-component fields

@@ -8,9 +8,11 @@
 #include <utility>
 
 #include "constraint_deriv.h"
+#include "constraint_dassp.h"
 #include "constraint_dipole.h"
 #include "constraint_inject_pw.h"
 #include "source_base/constants.h"
+#include "source_base/parallel_reduce.h"
 #include "source_base/global_function.h"
 #include "source_base/global_variable.h"
 #include "source_base/tool_quit.h"
@@ -2596,6 +2598,73 @@ void ConstraintLoop::print_audit(const int iter)
     print_audit_line(iter, outer_steps_, "outer");
 }
 
+std::string ConstraintLoop::dassp_diag_suffix()
+{
+    // Opt-in: INPUT constraint_dassp_diag, or the experiment env override.
+    const bool on = cfg_.dassp_diag
+        || (std::getenv("ABA_CONSTRAINT_DASSP_DIAG") != nullptr);
+    // Branch: off, no grid, or not yet constrained -> empty suffix (legacy
+    // audit is byte-identical).
+    if (!on || wg_ == nullptr || phase_ != LoopPhase::CONSTRAINED)
+    {
+        return "";
+    }
+    const int m = wg_->nconstraint();
+    // Branch: a single constraint has a trivial 1x1 Gram.
+    if (m < 2)
+    {
+        return "";
+    }
+    const ModulePW::PW_Basis* rb = wg_->rho_basis();
+    // Guard: no density grid on the init path -> nothing to integrate.
+    if (rb == nullptr)
+    {
+        return "";
+    }
+    // Build the real-space constraint Gram exactly as the observer integrates
+    // Q: local sum * dV, then one pool reduction (same communicator).
+    const double dV = rb->omega / static_cast<double>(rb->nxyz);
+    std::vector<std::vector<double>> M
+        = dassp_local_gram(wg_->constraint_weights(), dV);
+    std::vector<double> flat(static_cast<std::size_t>(m) * static_cast<std::size_t>(m),
+                             0.0);
+    for (int a = 0; a < m; ++a)
+    {
+        for (int b = 0; b < m; ++b)
+        {
+            flat[static_cast<std::size_t>(a) * static_cast<std::size_t>(m) + b]
+                = M[a][b];
+        }
+    }
+#ifdef __MPI
+    Parallel_Reduce::reduce_pool(flat.data(), m * m);
+#endif
+    for (int a = 0; a < m; ++a)
+    {
+        for (int b = 0; b < m; ++b)
+        {
+            M[a][b]
+                = flat[static_cast<std::size_t>(a) * static_cast<std::size_t>(m) + b];
+        }
+    }
+    double rcond = cfg_.dassp_rcond;
+    // Branch: experiment env override of the rank-revealing cut.
+    if (const char* rc = std::getenv("ABA_CONSTRAINT_DASSP_RCOND"))
+    {
+        rcond = std::atof(rc);
+    }
+    const DasspDiagnostics d = dassp_diagnose(M, Q_, targets_, mu_, rcond);
+    std::ostringstream os;
+    os << " condM=" << d.cond << " rank=" << d.rank
+       << " dropRes=" << d.dropped_residual << " muGauge=[";
+    for (int a = 0; a < m; ++a)
+    {
+        os << (a ? ", " : "") << d.mu_gauge[a];
+    }
+    os << "]";
+    return os.str();
+}
+
 void ConstraintLoop::print_audit_line(const int iter, const int step,
                                       const char* label)
 {
@@ -2621,6 +2690,14 @@ void ConstraintLoop::print_audit_line(const int iter, const int step,
         trust << " trust_radius=" << mu_solver_.trust_radius()
               << " trust_rej=" << mu_solver_.trust_reject_count();
         last_audit_line_ += trust.str();
+    }
+    // Branch: DASSP diagnostics are opt-in; the suffix (condM/rank/dropRes/
+    // muGauge) rides the same audit record, so the default-off line stays
+    // byte-identical and a diagnostic run stays one line per step.
+    const std::string dassp = dassp_diag_suffix();
+    if (!dassp.empty())
+    {
+        last_audit_line_ += dassp;
     }
     GlobalV::ofs_running << "\n[constraint] " << label << " step " << step
                          << " after SCF iteration " << iter << " (phase="

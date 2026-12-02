@@ -1,0 +1,20 @@
+Fe MBIS target sets (valence counts for Fe.upf, z_valence=16; O.upf z_valence=6).
+
+Atom groups in STRU:
+  0,1   tetrahedral Fe (nominal Fe3+)
+  2,3   octahedral Fe (nominal Fe2+ in inverse spinel)
+  4,5   octahedral Fe (nominal Fe3+ in inverse spinel)
+  6-13  O (complement, unconstrained)
+
+Files:
+  nominal.json   13,13 | 14,14 | 13,13   (inverse spinel)
+  all_fe3.json   13 all                  (all Fe3+)
+  all_fe2.json   14 all                  (all Fe2+)
+  oct31.json     13,13 | 14,14 | 14,13   (3 Fe2+ + 1 Fe3+ on octahedral)
+  oct13.json     13,13 | 14,13,13,13     (1 Fe2+ + 3 Fe3+ on octahedral)
+  avg135.json    13,13 | 13.5 x4         (average octahedral)
+  tet_fe2.json   14,14 | 14,14 | 13,13   (tetrahedral Fe2+)
+
+Targets are group sums (two-atom groups -> 2x13=26, 2x14=28).
+The O complement is whatever remains of nelec=144. The formal Fe
+targets need not be exactly reachable; MBIS is a density partition.
