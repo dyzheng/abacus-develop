@@ -15,8 +15,10 @@
 #include "module_hsolver/diag_comm_info.h"
 #include "module_hsolver/diago_iter_assist.h"
 #include "module_elecstate/potentials/pot_local.h"
+#include "module_psi/kpoint_storage.h"
 
 #include <algorithm>
+#include <type_traits>
 #include <vector>
 
 #ifdef USE_PAW
@@ -24,6 +26,27 @@
 #endif
 namespace hsolver
 {
+
+namespace
+{
+template <typename Real>
+void fill_pw_diagonal(std::vector<Real>& diagonal, const ModulePW::PW_Basis_K& basis,
+                      int ik, int npw, bool davidson_subspace)
+{
+    std::fill(diagonal.begin(), diagonal.end(), Real(1));
+    const Real tpiba2 = static_cast<Real>(basis.tpiba2);
+    for (int ig = 0; ig < npw; ++ig)
+    {
+        const Real kinetic = static_cast<Real>(basis.getgk2(ik, ig)) * tpiba2;
+        diagonal[ig] = davidson_subspace ? kinetic + Real(elecstate::PotLocal::get_vl_of_0())
+                                         : 1 + kinetic + sqrt(1 + (kinetic - 1) * (kinetic - 1));
+    }
+    if (GlobalV::NSPIN == 4)
+    {
+        std::copy_n(diagonal.begin(), npw, diagonal.begin() + diagonal.size() / 2);
+    }
+}
+} // namespace
 
 template <typename T, typename Device>
 HSolverPW<T, Device>::HSolverPW(ModulePW::PW_Basis_K* wfc_basis_in, wavefunc* pwf_in)
@@ -253,6 +276,25 @@ void HSolverPW<T, Device>::solve(hamilt::Hamilt<T, Device>* pHamilt,
                                  const std::string method_in,
                                  const bool skip_charge)
 {
+    this->solve(pHamilt, psi, pes, method_in, skip_charge, nullptr, nullptr);
+}
+
+template <typename T, typename Device>
+void HSolverPW<T, Device>::solve(hamilt::Hamilt<T, Device>* pHamilt,
+                                 psi::Psi<T, Device>& psi,
+                                 elecstate::ElecState* pes,
+                                 const std::string method_in,
+                                 const bool skip_charge,
+                                 const T* initial_h,
+                                 const T* initial_s,
+                                 const InitialHPsiFunc& initial_hpsi,
+                                 const BasisObserver* basis_observer)
+{
+    assert((initial_h == nullptr) == (initial_s == nullptr));
+    assert(initial_h == nullptr || (method_in == "dav_subspace" && this->initialed_psi));
+    assert(!initial_hpsi || (method_in == "dav_subspace" && this->initialed_psi));
+    assert(basis_observer == nullptr || (method_in == "dav_subspace"
+        && basis_observer->capture && basis_observer->rotate && basis_observer->invalidate));
     ModuleBase::TITLE("HSolverPW", "solve");
     ModuleBase::timer::tick("HSolverPW", "solve");
 
@@ -271,6 +313,46 @@ void HSolverPW<T, Device>::solve(hamilt::Hamilt<T, Device>* pHamilt,
     std::vector<Real> eigenvalues(pes->ekb.nr * pes->ekb.nc, 0.0);
     ethr_band.resize(psi.get_nbands(), DiagoIterAssist<T, Device>::PW_DIAG_THR);
 
+    bool host_backed_action = false;
+#if defined(__CUDA)
+    if (this->method == "dav_subspace" && std::is_same<Device, base_device::DEVICE_GPU>::value
+        && this->wfc_basis->nks > 0)
+    {
+        size_t available = 0, total = 0;
+        cudaErrcheck(cudaMemGetInfo(&available, &total));
+        const size_t bands = psi.get_nbands();
+        size_t rows = size_t(psi.get_nbasis()) * (psi.get_k_first() ? 1 : psi.get_nk());
+        if (psi.get_k_first() && psi.npol != 2 && psi.get_ngk_pointer() != nullptr)
+        {
+            const int* active_basis = psi.get_ngk_pointer();
+            rows = *std::max_element(active_basis, active_basis + this->wfc_basis->nks);
+        }
+        const size_t subspace = bands * GlobalV::PW_DIAG_NDIM;
+        // Count the resident constructor's two basis arrays, four projected
+        // matrices, preconditioner, eigenvalues and optional band indices.
+        // No extra reserve is included: fitting workspaces retain device storage.
+        const size_t index_bytes = std::is_same<T, std::complex<double>>::value ? bands * sizeof(int) : 0;
+        const size_t required = (2 * subspace * rows + 4 * subspace * subspace) * sizeof(T)
+                                + (rows + subspace) * sizeof(Real) + index_bytes;
+        host_backed_action = required > available;
+        if (host_backed_action)
+        {
+            GlobalV::ofs_running << " Davidson storage selects host memory: resident arrays require "
+                                << required << " bytes; CUDA memory available " << available << " bytes.\n";
+        }
+    }
+#endif
+    psi::KPointStorage<T, Device> storage(psi, this->wfc_basis->nks, host_backed_action);
+    std::unique_ptr<Diago_DavSubspace<T, Device>> davidson;
+    bool reuse_davidson = false;
+#if defined(__CUDA)
+    // Spinor and basis-first storage retain a fixed basis dimension across k
+    // points. The preconditioner is refreshed at every diagonalization entry.
+    reuse_davidson = std::is_same<Device, base_device::DEVICE_GPU>::value
+                     && std::is_same<T, std::complex<double>>::value
+                     && (psi.npol == 2 || !psi.get_k_first());
+#endif
+
     /// Loop over k points for solve Hamiltonian to charge density
     for (int ik = 0; ik < this->wfc_basis->nks; ++ik)
     {
@@ -281,6 +363,7 @@ void HSolverPW<T, Device>::solve(hamilt::Hamilt<T, Device>* pHamilt,
         this->paw_func_in_kloop(ik);
 #endif
 
+        storage.load(ik);
         this->updatePsiK(pHamilt, psi, ik);
 
         // template add precondition calculating here
@@ -295,7 +378,14 @@ void HSolverPW<T, Device>::solve(hamilt::Hamilt<T, Device>* pHamilt,
 #endif
 
         /// solve eigenvector and eigenvalue for H(k)
-        this->hamiltSolvePsiK(pHamilt, psi, precondition, eigenvalues.data() + ik * pes->ekb.nc);
+        const size_t subspace_offset = size_t(ik) * psi.get_nbands() * psi.get_nbands();
+        this->hamiltSolvePsiK(pHamilt, psi, precondition, eigenvalues.data() + ik * pes->ekb.nc,
+                              initial_h == nullptr ? nullptr : initial_h + subspace_offset,
+                              initial_s == nullptr ? nullptr : initial_s + subspace_offset,
+                              initial_hpsi, basis_observer, reuse_davidson ? &davidson : nullptr,
+                              host_backed_action);
+
+        storage.store(ik);
 
         if (skip_charge)
         {
@@ -307,6 +397,9 @@ void HSolverPW<T, Device>::solve(hamilt::Hamilt<T, Device>* pHamilt,
         }
         /// calculate the contribution of Psi for charge density rho
     }
+    // Wavefunction density construction does not retain solver storage.
+    davidson.reset();
+    storage.restore();
     // END Loop over k points
 
     // copy eigenvalues to pes->ekb in ElecState
@@ -356,7 +449,13 @@ template <typename T, typename Device>
 void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
                                            psi::Psi<T, Device>& psi,
                                            std::vector<Real>& pre_condition,
-                                           Real* eigenvalue)
+                                           Real* eigenvalue,
+                                           const T* initial_h,
+                                           const T* initial_s,
+                                           const InitialHPsiFunc& initial_hpsi,
+                                           const BasisObserver* basis_observer,
+                                           std::unique_ptr<Diago_DavSubspace<T, Device>>* reusable_davidson,
+                                           bool host_backed_action)
 {
 #ifdef __MPI
     const diag_comm_info comm_info = {POOL_WORLD, GlobalV::RANK_IN_POOL, GlobalV::NPROC_IN_POOL};
@@ -364,11 +463,20 @@ void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
     const diag_comm_info comm_info = {GlobalV::RANK_IN_POOL, GlobalV::NPROC_IN_POOL};
 #endif
 
+    std::unique_ptr<Diago_DavSubspace<T, Device>> local_davidson;
+    auto& davidson = reusable_davidson ? *reusable_davidson : local_davidson;
     int success = 0;
-    while(!success)
+    while (success != 1)
     {
         if (this->method == "cg" || success == -1)
         {
+            if (success == -1)
+            {
+                // The Davidson diagonal may be zero or negative. CG divides
+                // by its positive kinetic preconditioner at the current k point.
+                const int ik = psi.get_current_k();
+                fill_pw_diagonal(pre_condition, *this->wfc_basis, ik, this->wfc_basis->npwk[ik], false);
+            }
             // warp the subspace_func into a lambda function
             auto ngk_pointer = psi.get_ngk_pointer();
             auto subspace_func = [hm, ngk_pointer](const ct::Tensor& psi_in, ct::Tensor& psi_out) {
@@ -482,7 +590,8 @@ void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
         else if (this->method == "dav_subspace")
         {
             auto ngk_pointer = psi.get_ngk_pointer();
-            auto hpsi_func = [hm, ngk_pointer](T* hpsi_out,
+            const int ik = psi.get_current_k();
+            auto hpsi_func = [hm, ngk_pointer, basis_observer, ik](T* hpsi_out,
                                             T* psi_in,
                                             const int nband_in,
                                             const int nbasis_in,
@@ -498,23 +607,46 @@ void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
                 using hpsi_info = typename hamilt::Operator<T, Device>::hpsi_info;
                 hpsi_info info(&psi_iter_wrapper, bands_range, hpsi_out);
                 hm->ops->hPsi(info);
+                if (basis_observer)
+                {
+                    basis_observer->capture(ik, band_index1, band_index2 - band_index1 + 1, false);
+                }
 
                 ModuleBase::timer::tick("DavSubspace", "hpsi_func");
             };
             bool scf = GlobalV::CALCULATION == "nscf" ? false : true;
             const std::vector<bool> is_occupied(psi.get_nbands(), true);
 
-            Diago_DavSubspace<T, Device> dav_subspace(pre_condition,
-                                                    psi.get_nbands(),
-                                                    psi.get_k_first() ? psi.get_current_nbas()
-                                                                        : psi.get_nk() * psi.get_nbasis(),
-                                                    GlobalV::PW_DIAG_NDIM,
-                                                    DiagoIterAssist<T, Device>::PW_DIAG_THR,
-                                                    DiagoIterAssist<T, Device>::PW_DIAG_NMAX,
-                                                    DiagoIterAssist<T, Device>::need_subspace,
-                                                    comm_info);
+            if (!davidson)
+            {
+                davidson.reset(new Diago_DavSubspace<T, Device>(pre_condition,
+                    psi.get_nbands(),
+                    psi.get_k_first() ? psi.get_current_nbas() : psi.get_nk() * psi.get_nbasis(),
+                    GlobalV::PW_DIAG_NDIM, DiagoIterAssist<T, Device>::PW_DIAG_THR,
+                    DiagoIterAssist<T, Device>::PW_DIAG_NMAX,
+                    DiagoIterAssist<T, Device>::need_subspace, comm_info, host_backed_action));
+            }
 
-            int ntry_return = dav_subspace.diag(hpsi_func, psi.get_pointer(), psi.get_nbasis(), eigenvalue, this->ethr_band.data(), scf);
+            typename Diago_DavSubspace<T, Device>::InitialHPsiFunc initial_action;
+            if (initial_hpsi)
+            {
+                initial_action = [&](T* output, int leading) {
+                    if (basis_observer)
+                    {
+                        basis_observer->capture(ik, 0, psi.get_nbands(), true);
+                    }
+                    initial_hpsi(ik, output, leading);
+                };
+            }
+            typename Diago_DavSubspace<T, Device>::BasisRotationFunc rotate_basis;
+            if (basis_observer)
+            {
+                rotate_basis = [&](int size, const T* coefficients, int leading, bool final) {
+                    basis_observer->rotate(ik, size, coefficients, leading, final);
+                };
+            }
+            int ntry_return = davidson->diag(hpsi_func, psi.get_pointer(), psi.get_nbasis(), eigenvalue,
+                                               this->ethr_band.data(), scf, initial_h, initial_s, initial_action, rotate_basis);
             if(ntry_return != -1)
             {
                 success = 1;
@@ -522,8 +654,12 @@ void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
             }
             else
             {
+                // A CG fallback releases all Davidson work before allocating
+                // its own workspace or changing the wavefunction basis.
+                davidson.reset();
                 std::cout<<"error of Diago_DavSubspace::diag, recalculate by cg method \n";
                 success = -1;
+                if (basis_observer) { basis_observer->invalidate(ik); }
             }
         }
         else if (this->method == "dav")
@@ -595,47 +731,7 @@ void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
 template <typename T, typename Device>
 void HSolverPW<T, Device>::update_precondition(std::vector<Real>& h_diag, const int ik, const int npw)
 {
-    h_diag.assign(h_diag.size(), 1.0);
-    int precondition_type = 2;
-    const auto tpiba2 = static_cast<Real>(this->wfc_basis->tpiba2);
-
-    //===========================================
-    // Conjugate-Gradient diagonalization
-    // h_diag is the precondition matrix
-    // h_diag(1:npw) = MAX( 1.0, g2kin(1:npw) );
-    //===========================================
-    if (precondition_type == 1)
-    {
-        for (int ig = 0; ig < npw; ig++)
-        {
-            Real g2kin = static_cast<Real>(this->wfc_basis->getgk2(ik, ig)) * tpiba2;
-            h_diag[ig] = std::max(static_cast<Real>(1.0), g2kin);
-        }
-    }
-    else if (precondition_type == 2)
-    {
-        for (int ig = 0; ig < npw; ig++)
-        {
-            Real g2kin = static_cast<Real>(this->wfc_basis->getgk2(ik, ig)) * tpiba2;
-
-            if (this->method == "dav_subspace")
-            {
-                h_diag[ig] = g2kin + Real(elecstate::PotLocal::get_vl_of_0());
-            }
-            else
-            {
-                h_diag[ig] = 1 + g2kin + sqrt(1 + (g2kin - 1) * (g2kin - 1));
-            }
-        }
-    }
-    if (GlobalV::NSPIN == 4)
-    {
-        const int size = h_diag.size();
-        for (int ig = 0; ig < npw; ig++)
-        {
-            h_diag[ig + size / 2] = h_diag[ig];
-        }
-    }
+    fill_pw_diagonal(h_diag, *this->wfc_basis, ik, npw, this->method == "dav_subspace");
 }
 
 template <typename T, typename Device>
