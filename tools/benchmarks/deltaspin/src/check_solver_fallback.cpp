@@ -65,7 +65,15 @@ void run(int points, int polarizations, int basis_padding = 0)
     basis.npwk = new int[points];
     std::fill(basis.npwk, basis.npwk + points, plane_waves);
     basis.gk2 = new double[points * plane_waves];
-    std::fill(basis.gk2, basis.gk2 + points * plane_waves, 2.0);
+    // A zero kinetic energy is valid at Gamma. Treating the Davidson
+    // diagonal as a CG divisor would make the recovered bands nonfinite.
+    for (int ik = 0; ik < points; ++ik)
+    {
+        for (int ig = 0; ig < plane_waves; ++ig)
+        {
+            basis.gk2[ik * plane_waves + ig] = double(ig * ig);
+        }
+    }
     basis.tpiba2 = 1;
     K_Vectors kpoints;
     kpoints.wk.assign(points, 1.0 / points);
@@ -94,21 +102,33 @@ void run(int points, int polarizations, int basis_padding = 0)
         ++invalidations;
     };
     double maximum_error = 0;
-    for (int call = 0; call < 3; ++call)
+    for (int call = 0; call < 4; ++call)
     {
         psi.fix_k(0);
         cudaErrcheck(cudaMemcpy(psi.get_pointer(), input.data(), input.size() * sizeof(Complex), cudaMemcpyHostToDevice));
-        failed_point = call == 1 ? points - 1 : -1;
+        const bool inject = call == 1 || call == 3;
+        failed_point = inject ? points - 1 : -1;
+        if (call == 3)
+        {
+            // The independent component in the second column is smaller than
+            // sqrt(machine epsilon), but remains representable after projection.
+            std::vector<Complex> trial(bands * rows);
+            for (int band = 0; band < bands; ++band) { trial[band * rows + band] = 1.0; }
+            trial[rows] = 1.0;
+            trial[rows + 1] = 1e-9;
+            cudaErrcheck(cudaMemcpy(psi.get_pointer() + size_t(failed_point) * bands * rows, trial.data(),
+                                    trial.size() * sizeof(Complex), cudaMemcpyHostToDevice));
+        }
         injections = invalidations = recovery_actions = 0;
         solver.solve(&hamiltonian, psi, &state, "dav_subspace", true,
                      nullptr, nullptr, {}, &observer);
-        if (call == 1 && (injections != 1 || invalidations != 1 || recovery_actions == 0))
+        if (inject && (injections != 1 || invalidations != 1 || recovery_actions == 0))
         {
             std::cerr << "CG recovery missing: injections=" << injections
                       << " invalidations=" << invalidations << " actions=" << recovery_actions << '\n';
             std::exit(3);
         }
-        if (call != 1 && (injections || invalidations)) { std::exit(4); }
+        if (!inject && (injections || invalidations)) { std::exit(4); }
         psi.fix_k(0);
         std::vector<Complex> result(input.size());
         cudaErrcheck(cudaMemcpy(result.data(), psi.get_pointer(), result.size() * sizeof(Complex), cudaMemcpyDeviceToHost));
@@ -124,7 +144,12 @@ void run(int points, int polarizations, int basis_padding = 0)
             }
             const double error = std::max({std::abs(state.ekb(ik, band) - band - 1),
                                           std::abs(norm - 1), std::sqrt(residual)});
-            if (!std::isfinite(error) || error > 1e-7) { std::exit(5); }
+            if (!std::isfinite(norm) || !std::isfinite(residual) || !std::isfinite(error) || error > 1e-7)
+            {
+                std::cerr << "Invalid eigenpair at k=" << ik << ", band=" << band
+                          << ", norm=" << norm << ", residual squared=" << residual << ", error=" << error << '\n';
+                std::exit(5);
+            }
             maximum_error = std::max(maximum_error, error);
         }
         std::cout << "points=" << points << " npol=" << polarizations << " call=" << call

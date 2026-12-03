@@ -553,14 +553,16 @@ the retained allocation, so both complete-run timing and sampled peak memory
 must be measured. The Davidson driver exercises repeated calls with changed
 preconditioners, initial bases, projected matrices and basis-rotation callbacks.
 
-The solver dispatch loop terminates only at successful completion. A failed
-Davidson solve invalidates its projector observations and enters the CG branch;
-the negative recovery state must not be interpreted as a completed solve.
-`check_solver_fallback.cpp` injects a numerical failure through the cuSolver
-interface while calling the public Hamiltonian solver. It verifies actual
-Hamiltonian applications after invalidation, analytic eigenpairs, and a later
-ordinary Davidson solve for one/two k points and one/two wavefunction components.
-The preceding loop fails this check with zero recovery applications.
+If a Davidson solve fails, the solver invalidates the affected projector
+cache and rebuilds the CG preconditioner from the current k point's kinetic
+energies. CG normalizes each projected band using its measured overlap norm
+and repeats the projection if its squared norm drops below half the input
+value. This preserves small independent components of the trial basis.
+
+`check_solver_fallback.cpp` injects a numerical failure through cuSolver while
+calling the public Hamiltonian solver. It checks recovery actions, analytic
+eigenpairs and subsequent Davidson solves for one/two k points and spin
+components. It includes a zero kinetic energy and nearly parallel trial bands.
 
 ```bash
 python3 src/link_check.py src/check_solver_fallback.cpp --cxxflag=-std=c++17 \

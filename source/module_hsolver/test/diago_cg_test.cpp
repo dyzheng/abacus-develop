@@ -238,6 +238,45 @@ INSTANTIATE_TEST_SUITE_P(VerifyCG,
                             //DiagoCGPrepare(40, 2000, 8, true, 1e-5, 500, 1e-2))); 
 			    // the last one is passed but time-consumming.
 
+// A full-rank trial basis can lose its second squared norm to cancellation
+// when the first band accounts for nearly all of its overlap.
+TEST(DiagoCGTest, NearlyParallelBandsWithNonIdentityOverlap)
+{
+    using Complex = std::complex<double>;
+    constexpr int rows = 4, bands = 2;
+    ct::Tensor psi(ct::DataType::DT_COMPLEX_DOUBLE, ct::DeviceType::CpuDevice, {bands, rows});
+    ct::Tensor eigen(ct::DataType::DT_DOUBLE, ct::DeviceType::CpuDevice, {bands});
+    ct::Tensor prec(ct::DataType::DT_DOUBLE, ct::DeviceType::CpuDevice, {rows});
+    psi.zero();
+    prec.set_value(1.0);
+    auto* states = psi.data<Complex>();
+    states[0] = states[rows] = 1.0;
+    states[rows + 1] = Complex(0.0, 1e-9);
+    auto overlap = [](const ct::Tensor& x, ct::Tensor& y) {
+        for (int i = 0; i < rows; ++i) { y.data<Complex>()[i] = double(2 + i) * x.data<Complex>()[i]; }
+    };
+    auto hamiltonian = [&](const ct::Tensor& x, ct::Tensor& y) {
+        overlap(x, y);
+        for (int i = 0; i < rows; ++i) { y.data<Complex>()[i] *= double(1 + i); }
+    };
+    hsolver::DiagoCG<Complex> solver("pw", "nscf", false, {}, 1e-12, 20, GlobalV::NPROC_IN_POOL);
+    solver.diag(hamiltonian, overlap, psi, eigen, prec);
+    for (int j = 0; j < bands; ++j)
+    {
+        EXPECT_NEAR(eigen.data<double>()[j], 1.0 + j, 1e-10);
+        for (int k = 0; k <= j; ++k)
+        {
+            Complex product{};
+            for (int i = 0; i < rows; ++i)
+            {
+                product += std::conj(states[k * rows + i]) * double(2 + i) * states[j * rows + i];
+            }
+            Parallel_Reduce::reduce_pool(product);
+            EXPECT_NEAR(std::abs(product - double(k == j)), 0.0, 1e-10);
+        }
+    }
+}
+
 // check that the mock class HPsi work well
 // in generating a Hermite matrix
 TEST(DiagoCGTest, Hamilt)

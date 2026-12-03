@@ -1,5 +1,7 @@
+#include <cmath>
+#include <iostream>
+
 #include <ATen/core/tensor_map.h>
-#include <ATen/core/tensor_utils.h>
 #include <ATen/kernels/lapack.h>
 #include <ATen/kernels/memory.h>
 #include <ATen/ops/einsum_op.h>
@@ -8,6 +10,7 @@
 #include <module_base/memory.h>
 #include <module_base/parallel_reduce.h>
 #include <module_base/timer.h>
+#include <module_base/tool_quit.h>
 #include <module_hsolver/diago_cg.h>
 
 using namespace hsolver;
@@ -117,9 +120,7 @@ void DiagoCG<T, Device>::diag_mock(const ct::Tensor& prec_in, ct::Tensor& psi, c
     {
         phi_m.sync(psi[m]);
         // copy psi_in into internal psi, m=0 has been done in Constructor
-        this->spsi_func_(phi_m, sphi); // sphi = S|psi(m)>
-        this->schmit_orth(m, psi, sphi, phi_m);
-        this->spsi_func_(phi_m, sphi); // sphi = S|psi(m)>
+        this->orthonormalize_band(m, psi, phi_m, sphi);
         this->hpsi_func_(phi_m, hphi); // hphi = H|psi(m)>
 
         eigen_pack[m] = dot_real_op()(ctx_, this->n_basis_, phi_m.data<T>(), hphi.data<T>());
@@ -472,93 +473,44 @@ bool DiagoCG<T, Device>::update_psi(const ct::Tensor& pphi,
 }
 
 template <typename T, typename Device>
-void DiagoCG<T, Device>::schmit_orth(const int& m, const ct::Tensor& psi, const ct::Tensor& sphi, ct::Tensor& phi_m)
+void DiagoCG<T, Device>::orthonormalize_band(int m, const ct::Tensor& psi, ct::Tensor& phi, ct::Tensor& sphi)
 {
-    //	ModuleBase::TITLE("DiagoCG","schmit_orth");
-    // ModuleBase::timer::tick("DiagoCG","schmit_orth");
-    // orthogonalize starting eigenfunction to those already calculated
-    // phi_m orthogonalize to psi(start) ~ psi(m-1)
-    // Attention, the orthogonalize here read as
-    // psi(m) -> psi(m) - \sum_{i < m} < psi(i) | S | psi(m) > psi(i)
-    // so the orthogonalize is performed about S.
-    REQUIRES_OK(m >= 0, "DiagoCG_New::schmit_orth: m < 0");
-    REQUIRES_OK(this->n_band_ >= m, "DiagoCG_New::schmit_orth: n_band < m");
-
-    ct::Tensor lagrange_so = ct::Tensor(ct::DataTypeToEnum<T>::value, ct::DeviceTypeToEnum<ct_Device>::value, {m + 1});
-
-    //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
-    // haozhihan replace 2022-10-6
-    int inc = 1;
-    gemv_op<T, Device>()(ctx_,
-                         'C',
-                         this->n_basis_,
-                         m + 1,
-                         this->one_,
-                         psi.data<T>(),
-                         this->n_basis_,
-                         sphi.data<T>(),
-                         inc,
-                         this->zero_,
-                         lagrange_so.data<T>(),
-                         inc);
-
-    // be careful , here reduce m+1
-    Parallel_Reduce::reduce_pool(lagrange_so.data<T>(), m + 1);
-
-    //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
-    // haozhihan replace 2022-10-6
-    gemv_op<T, Device>()(ctx_,
-                         'N',
-                         this->n_basis_,
-                         m,
-                         this->neg_one_,
-                         psi.data<T>(),
-                         this->n_basis_,
-                         lagrange_so.data<T>(),
-                         inc,
-                         this->one_,
-                         phi_m.data<T>(),
-                         inc);
-
-    //======================================================================
-    /*for (int j = 0; j < m; j++)
+    this->spsi_func_(phi, sphi);
+    const auto norm_squared = [&]() {
+        return dot_real_op()(ctx_, n_basis_, phi.data<T>(), sphi.data<T>());
+    };
+    Real squared = norm_squared();
+    if (m > 0)
     {
-        for (int ig =0; ig < dim; ig++)
+        ct::Tensor overlaps(ct::DataTypeToEnum<T>::value, ct::DeviceTypeToEnum<ct_Device>::value, {m});
+        const auto project = [&]() {
+            gemv_op<T, Device>()(ctx_, 'C', n_basis_, m, one_, psi.data<T>(), n_basis_, sphi.data<T>(),
+                                 1, zero_, overlaps.data<T>(), 1);
+            if (nproc_in_pool_ > 1) { Parallel_Reduce::reduce_pool(overlaps.data<T>(), m); }
+            gemv_op<T, Device>()(ctx_, 'N', n_basis_, m, neg_one_, psi.data<T>(), n_basis_, overlaps.data<T>(),
+                                 1, one_, phi.data<T>(), 1);
+            this->spsi_func_(phi, sphi);
+            return norm_squared();
+        };
+        // Measure <r|S|r> on the projected vector. Subtracting squared
+        // overlaps from the input norm loses small independent components.
+        const Real input_squared = squared;
+        squared = project();
+        if (squared < Real(0.5) * input_squared)
         {
-            phi_m[ig] -= lagrange[j] * psi(j, ig);
+            // A large projection can leave rounding errors along earlier
+            // bands comparable to the residual. Remove them before scaling.
+            squared = project();
         }
-        psi_norm -= ( conj(lagrange[j]) * lagrange[j] ).real();
-    }*/
-    //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
-    auto psi_norm = ct::extract<Real>(lagrange_so[m])
-                    - dot_real_op()(ctx_, m, lagrange_so.data<T>(), lagrange_so.data<T>(), false);
-
-    if (psi_norm <= 0.0)
-    {
-        std::cout << " m = " << m << std::endl;
-        for (int j = 0; j <= m; ++j)
-        {
-            std::cout << "j = " << j << " lagrange norm = " << ct::extract<Real>(lagrange_so[j] * lagrange_so[j])
-                      << std::endl;
-        }
-        std::cout << " in DiagoCG, psi norm = " << psi_norm << std::endl;
-        std::cout << " If you use GNU compiler, it may due to the zdotc is unavailable." << std::endl;
-        ModuleBase::WARNING_QUIT("schmit_orth", "psi_norm <= 0.0");
     }
-
-    psi_norm = sqrt(psi_norm);
-
-    //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
-    // haozhihan replace 2022-10-6
-    // scal_op<Real, Device>()(ctx_, this->n_basis_, &psi_norm, pphi_m, 1);
-    //======================================================================
-    // for (int ig = 0; ig < this->n_basis_; ig++)
-    // {
-    //     pphi_m[ig] /= psi_norm;
-    // }
-    vector_div_constant_op<T, Device>()(ctx_, this->n_basis_, phi_m.data<T>(), phi_m.data<T>(), psi_norm);
-
-    // ModuleBase::timer::tick("DiagoCG","schmit_orth");
+    if (!(squared > 0) || !std::isfinite(squared))
+    {
+        std::cerr << "CG band " << m << " has invalid projected S-norm squared: " << squared << std::endl;
+        ModuleBase::WARNING_QUIT("DiagoCG::orthonormalize_band", "Invalid projected band norm", 1);
+    }
+    const Real norm = std::sqrt(squared);
+    vector_div_constant_op<T, Device>()(ctx_, n_basis_, phi.data<T>(), phi.data<T>(), norm);
+    vector_div_constant_op<T, Device>()(ctx_, n_basis_, sphi.data<T>(), sphi.data<T>(), norm);
 }
 
 template <typename T, typename Device>

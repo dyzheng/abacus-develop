@@ -111,7 +111,7 @@ class DiagoCG final : public DiagH<T, Device>
         ct::Tensor& sphi,
         ct::Tensor& hphi);
 
-    void schmit_orth(const int& m, const ct::Tensor& psi, const ct::Tensor& sphi, ct::Tensor& phi_m);
+    void orthonormalize_band(int m, const ct::Tensor& psi, ct::Tensor& phi, ct::Tensor& sphi);
 
     // used in diag() for template replace Hamilt with Hamilt_PW
     void diag_mock(const ct::Tensor& prec, ct::Tensor& psi, ct::Tensor& eigen);

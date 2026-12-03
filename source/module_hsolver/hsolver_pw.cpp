@@ -27,6 +27,27 @@
 namespace hsolver
 {
 
+namespace
+{
+template <typename Real>
+void fill_pw_diagonal(std::vector<Real>& diagonal, const ModulePW::PW_Basis_K& basis,
+                      int ik, int npw, bool davidson_subspace)
+{
+    std::fill(diagonal.begin(), diagonal.end(), Real(1));
+    const Real tpiba2 = static_cast<Real>(basis.tpiba2);
+    for (int ig = 0; ig < npw; ++ig)
+    {
+        const Real kinetic = static_cast<Real>(basis.getgk2(ik, ig)) * tpiba2;
+        diagonal[ig] = davidson_subspace ? kinetic + Real(elecstate::PotLocal::get_vl_of_0())
+                                         : 1 + kinetic + sqrt(1 + (kinetic - 1) * (kinetic - 1));
+    }
+    if (GlobalV::NSPIN == 4)
+    {
+        std::copy_n(diagonal.begin(), npw, diagonal.begin() + diagonal.size() / 2);
+    }
+}
+} // namespace
+
 template <typename T, typename Device>
 HSolverPW<T, Device>::HSolverPW(ModulePW::PW_Basis_K* wfc_basis_in, wavefunc* pwf_in)
 {
@@ -449,6 +470,13 @@ void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
     {
         if (this->method == "cg" || success == -1)
         {
+            if (success == -1)
+            {
+                // The Davidson diagonal may be zero or negative. CG divides
+                // by its positive kinetic preconditioner at the current k point.
+                const int ik = psi.get_current_k();
+                fill_pw_diagonal(pre_condition, *this->wfc_basis, ik, this->wfc_basis->npwk[ik], false);
+            }
             // warp the subspace_func into a lambda function
             auto ngk_pointer = psi.get_ngk_pointer();
             auto subspace_func = [hm, ngk_pointer](const ct::Tensor& psi_in, ct::Tensor& psi_out) {
@@ -703,47 +731,7 @@ void HSolverPW<T, Device>::hamiltSolvePsiK(hamilt::Hamilt<T, Device>* hm,
 template <typename T, typename Device>
 void HSolverPW<T, Device>::update_precondition(std::vector<Real>& h_diag, const int ik, const int npw)
 {
-    h_diag.assign(h_diag.size(), 1.0);
-    int precondition_type = 2;
-    const auto tpiba2 = static_cast<Real>(this->wfc_basis->tpiba2);
-
-    //===========================================
-    // Conjugate-Gradient diagonalization
-    // h_diag is the precondition matrix
-    // h_diag(1:npw) = MAX( 1.0, g2kin(1:npw) );
-    //===========================================
-    if (precondition_type == 1)
-    {
-        for (int ig = 0; ig < npw; ig++)
-        {
-            Real g2kin = static_cast<Real>(this->wfc_basis->getgk2(ik, ig)) * tpiba2;
-            h_diag[ig] = std::max(static_cast<Real>(1.0), g2kin);
-        }
-    }
-    else if (precondition_type == 2)
-    {
-        for (int ig = 0; ig < npw; ig++)
-        {
-            Real g2kin = static_cast<Real>(this->wfc_basis->getgk2(ik, ig)) * tpiba2;
-
-            if (this->method == "dav_subspace")
-            {
-                h_diag[ig] = g2kin + Real(elecstate::PotLocal::get_vl_of_0());
-            }
-            else
-            {
-                h_diag[ig] = 1 + g2kin + sqrt(1 + (g2kin - 1) * (g2kin - 1));
-            }
-        }
-    }
-    if (GlobalV::NSPIN == 4)
-    {
-        const int size = h_diag.size();
-        for (int ig = 0; ig < npw; ig++)
-        {
-            h_diag[ig + size / 2] = h_diag[ig];
-        }
-    }
+    fill_pw_diagonal(h_diag, *this->wfc_basis, ik, npw, this->method == "dav_subspace");
 }
 
 template <typename T, typename Device>
