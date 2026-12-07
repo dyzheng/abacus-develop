@@ -35,7 +35,9 @@ void mock_recip2real(const std::complex<FPTYPE>* in,
 {
     for (int i = 0; i < nrxx; ++i)
     {
-        const std::complex<FPTYPE> value = (i < nrecip) ? -ModuleBase::IMAG_UNIT * in[i] : std::complex<FPTYPE>(0.0, 0.0);
+        const std::complex<FPTYPE> value
+            = (i < nrecip) ? -std::complex<FPTYPE>(ModuleBase::IMAG_UNIT) * in[i]
+                           : std::complex<FPTYPE>(0.0, 0.0);
         if (add)
         {
             out[i] += factor * value;
@@ -52,7 +54,9 @@ void mock_recip2real(const std::complex<FPTYPE>* in, FPTYPE* out, const int nrec
 {
     for (int i = 0; i < nrxx; ++i)
     {
-        const FPTYPE value = (i < nrecip) ? (-ModuleBase::IMAG_UNIT * in[i]).real() : FPTYPE(0.0);
+        const FPTYPE value = (i < nrecip)
+                                 ? (-std::complex<FPTYPE>(ModuleBase::IMAG_UNIT) * in[i]).real()
+                                 : FPTYPE(0.0);
         if (add)
         {
             out[i] += factor * value;

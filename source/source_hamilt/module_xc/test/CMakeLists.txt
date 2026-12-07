@@ -118,10 +118,13 @@ AddTest(
   ../libxc_lda_wrap.cpp
   ../libxc_gga_wrap.cpp
   ../libxc_mgga_wrap.cpp
+  ../xc_functional_ncgga_lca.cpp ../xc_ncgga_radial.cpp
+  ../libxc_pot.cpp ../libxc_tools.cpp
   ../xc_gga_corr.cpp ../xc_lda_corr.cpp ../xc_gga_exch.cpp
   ../xc_lda_exch.cpp ../xc_hcth.cpp
   ../../../source_base/matrix.cpp
   ../../../source_base/memory_recorder.cpp
+  ../../../source_base/timer.cpp
   ../../../source_base/libm/branred.cpp
   ../../../source_base/libm/sincos.cpp
   ../../../source_base/module_external/blas_connector_base.cpp ../../../source_base/module_external/blas_connector_vector.cpp ../../../source_base/module_external/blas_connector_matrix.cpp
