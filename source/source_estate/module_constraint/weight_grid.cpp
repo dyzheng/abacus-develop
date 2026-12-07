@@ -835,10 +835,11 @@ void WeightGrid::build_derivatives()
     // force/stress kernel consumes dw_ = d w_alpha / dR_J. For the frozen MBIS
     // partition the exact derivative (at frozen N,zeta) is
     //   d w_alpha/dR_J = (1_{J in alpha} - w_alpha) * (-zeta_J) * w_J * u_J ,
-    //   u_J = (R_J - r)/d_J (periodic minimum image),
-    // which is NOT yet wired here. Falling through to the Becke derivative
-    // below would silently produce a WRONG force/stress for MBIS, so refuse
-    // loudly instead. SCF-only runs never call this (no force/stress).
+    //   u_J = (R_J - r)/d_J (periodic minimum image).
+    // The MBIS branch below implements this (build_mbis_derivatives, or the
+    // direct device contraction). Falling through to the Becke derivative
+    // would silently produce a WRONG force/stress for MBIS, so it must never
+    // reach the generic path. SCF-only runs never call this.
     if (is_mbis())
     {
         // Branch A: device run with a usable GPU -> arm the direct contraction.
@@ -854,6 +855,22 @@ void WeightGrid::build_derivatives()
         }
         // Branch B: CPU fallback -> build the generic derivative grids.
         mbis_gpu_deriv_ = false;
+        // Branch: device=gpu was requested but no device backend is usable.
+        // The fixed-point path already logs its fallback; report the silent
+        // force/stress fallback too, otherwise "ran fine" hides that the
+        // device contraction never ran.
+        if (PARAM.inp.device == "gpu")
+        {
+            static bool mbis_gpu_deriv_reported = false;
+            if (!mbis_gpu_deriv_reported)
+            {
+                mbis_gpu_deriv_reported = true;
+                GlobalV::ofs_running
+                    << "[constraint] WARNING: device=gpu but no GPU backend is "
+                       "available; MBIS force/stress derivatives fall back to "
+                       "the CPU generic grids\n";
+            }
+        }
         build_mbis_derivatives();
         return;
     }
@@ -1459,6 +1476,10 @@ void WeightGrid::build_mbis(const std::vector<double>& rho_total)
         local_maxdev = std::max(local_maxdev, std::abs(s - 1.0));
     }
     maxdev_ = local_maxdev;
+    // Rank 0 computes the global MBIS weights but every rank then owns only a
+    // z-slab, so maxdev_ is rank-local until reduced.  Match build() and
+    // build_hirshfeld() so the POU audit is the same on every rank.
+    Parallel_Reduce::reduce_max_pool(rho_basis_->poolnproc, maxdev_);
 }
 
 void WeightGrid::init_zero()
@@ -1468,6 +1489,116 @@ void WeightGrid::init_zero()
     max_rem_ = 0.0;
     cw_.assign(constraint_atoms_.size(), std::vector<double>(nrxx_, 0.0));
     maxdev_ = 0.0;
+}
+
+bool WeightGrid::basin_dipole_report(const std::vector<double>& rho_total,
+                                     BasinDipoleReport& out) const
+{
+    out = BasinDipoleReport{};
+    // Guard: the report needs MBIS weights for this density and a matching
+    // local-grid layout.  Anything else is a caller error, not a zero report.
+    if (!is_mbis() || nrxx_ <= 0 || nat_ <= 0
+        || static_cast<int>(w_.size()) != nat_
+        || static_cast<int>(rho_total.size()) != nrxx_)
+    {
+        return false;
+    }
+
+    const double dV = rho_basis_->omega
+                      / static_cast<double>(rho_basis_->nxyz);
+    const std::vector<ModuleBase::Vector3<double>> taud
+        = atom_fractional_positions();
+
+    // Cartesian positions and valence charges in the global atom order used
+    // by w_ (species-major, then atom-within-species).
+    std::vector<ModuleBase::Vector3<double>> Rcart(nat_);
+    std::vector<double> Zv(nat_);
+    {
+        int iat = 0;
+        for (int it = 0; it < ucell_.ntype; ++it)
+        {
+            for (int ia = 0; ia < ucell_.atoms[it].na; ++ia)
+            {
+                Rcart[iat] = taud[iat] * ucell_.latvec * ucell_.lat0;
+                Zv[iat] = ucell_.atoms[it].ncpp.zv;
+                ++iat;
+            }
+        }
+    }
+
+    std::vector<double> N_local(nat_, 0.0);
+    std::vector<double> p_local(static_cast<std::size_t>(nat_) * 3, 0.0);
+    double nelec_local = 0.0;
+    ModuleBase::Vector3<double> rho_r_local{0.0, 0.0, 0.0};
+
+    for (int ir = 0; ir < nrxx_; ++ir)
+    {
+        const double rho = rho_total[ir];
+        // Branch: zero density contributes nothing to any moment.
+        if (rho == 0.0)
+        {
+            continue;
+        }
+        const ModuleBase::Vector3<double> rpos = grid_position(ir);
+        const double c0 = rho * dV;
+        nelec_local += c0;
+        rho_r_local += c0 * rpos;
+        for (int iat = 0; iat < nat_; ++iat)
+        {
+            const double w = w_[iat][ir];
+            // Branch: this atom owns no weight at this grid point.
+            if (w == 0.0)
+            {
+                continue;
+            }
+            const double c = w * c0;
+            N_local[iat] += c;
+            const ModuleBase::Vector3<double> d = rpos - Rcart[iat];
+            p_local[static_cast<std::size_t>(iat) * 3 + 0] += c * d.x;
+            p_local[static_cast<std::size_t>(iat) * 3 + 1] += c * d.y;
+            p_local[static_cast<std::size_t>(iat) * 3 + 2] += c * d.z;
+        }
+    }
+
+    // Sum the local-grid contributions across the pool.  A single-rank pool
+    // (serial runs and unit tests) must not enter MPI_Allreduce, which would
+    // abort when MPI is not initialized.
+    double rho_r[3] = {rho_r_local.x, rho_r_local.y, rho_r_local.z};
+    if (rho_basis_->poolnproc > 1)
+    {
+        Parallel_Reduce::reduce_pool<double>(N_local.data(), nat_);
+        Parallel_Reduce::reduce_pool<double>(p_local.data(),
+                                             static_cast<int>(p_local.size()));
+        Parallel_Reduce::reduce_pool<double>(&nelec_local, 1);
+        Parallel_Reduce::reduce_pool<double>(rho_r, 3);
+    }
+
+    out.nat = nat_;
+    out.nelec = nelec_local;
+    out.atoms.resize(nat_);
+    out.sum_N = 0.0;
+    out.D_part = ModuleBase::Vector3<double>(0.0, 0.0, 0.0);
+    ModuleBase::Vector3<double> ZR(0.0, 0.0, 0.0);
+    for (int iat = 0; iat < nat_; ++iat)
+    {
+        BasinDipole a;
+        a.N = N_local[iat];
+        a.q = Zv[iat] - a.N;
+        a.R = Rcart[iat];
+        a.p = ModuleBase::Vector3<double>(
+            p_local[static_cast<std::size_t>(iat) * 3 + 0],
+            p_local[static_cast<std::size_t>(iat) * 3 + 1],
+            p_local[static_cast<std::size_t>(iat) * 3 + 2]);
+        a.D = a.q * a.R - a.p;
+        out.sum_N += a.N;
+        out.D_part += a.D;
+        ZR += Zv[iat] * a.R;
+        out.atoms[iat] = a;
+    }
+    const ModuleBase::Vector3<double> rho_r_vec(rho_r[0], rho_r[1], rho_r[2]);
+    out.D_direct = ZR - rho_r_vec;
+    out.identity_residual = (out.D_part - out.D_direct).norm();
+    return true;
 }
 
 } // namespace constraint

@@ -1266,3 +1266,53 @@ TEST(ConstraintIOTest, InitialMuParsingForDirectConstrainedStart)
     EXPECT_FALSE(specs[1].fixed_mu);
     std::remove(path.c_str());
 }
+
+TEST(ConstraintIOTest, MbisAtomDipolePlumbing)
+{
+    auto ucell = make_h2o_ucell();
+    Set_GlobalV_Default();
+    PARAM.input.constraint = true;
+    PARAM.input.constraint_type = "charge";
+    PARAM.input.constraint_weight_type = "mbis";
+    PARAM.input.constraint_target_mode = "delta";
+    PARAM.input.constraint_mu_max = 5.0;
+    PARAM.input.constraint_thr = 1e-4;
+    const std::string path = "constraint_target_mbis_dipole_test.json";
+    {
+        std::ofstream ofs(path);
+        ofs << R"({"targets": [0.1], "atoms": [[0]]})";
+    }
+    PARAM.input.constraint_target_file = path;
+
+    constraint::ConstraintConfig cfg;
+    std::vector<constraint::ConstraintSpec> specs;
+    std::vector<double> radii;
+    std::string error;
+
+    PARAM.input.constraint_mbis_atom_dipole = false;
+    ASSERT_EQ(constraint::configure_from_inputs(cfg, specs, *ucell, radii,
+                                                error),
+              constraint::ConfigStatus::OK)
+        << error;
+    EXPECT_FALSE(cfg.mbis_atom_dipole);
+
+    PARAM.input.constraint_mbis_atom_dipole = true;
+    ASSERT_EQ(constraint::configure_from_inputs(cfg, specs, *ucell, radii,
+                                                error),
+              constraint::ConfigStatus::OK)
+        << error;
+    EXPECT_TRUE(cfg.mbis_atom_dipole);
+
+    // Guard: non-collinear spin is not wired for the basin dipole reporter.
+    PARAM.input.nspin = 4;
+    EXPECT_EQ(constraint::configure_from_inputs(cfg, specs, *ucell, radii,
+                                                error),
+              constraint::ConfigStatus::ERROR);
+    EXPECT_NE(error.find("nspin"), std::string::npos);
+    PARAM.input.nspin = 1;
+
+    std::remove(path.c_str());
+    PARAM.input.constraint = false;
+    PARAM.input.constraint_target_file.clear();
+    PARAM.input.constraint_target_mode = "delta";
+}

@@ -1913,6 +1913,18 @@ Manual override is allowed: if sc_acceleration_mode is explicitly set, it takes 
         this->add_item(item);
     }
     {
+        Input_Item item("constraint_mbis_atom_dipole");
+        item.annotation = "MBIS: report per-atom basin dipoles (p_A, D_A)";
+        item.category = "Constraint";
+        item.type = "Boolean";
+        item.description = "When true, the final constraint report adds a per-atom MBIS basin dipole block: N_A, q_A, p_A = int w_A rho (r-R_A), D_A = q_A R_A - p_A, and the partition identity residual. Pure observation; the constraint dynamics and charges are unchanged. Default false keeps the historical output byte-identical.";
+        item.default_value = "False";
+        item.unit = "";
+        item.availability = "constraint_weight_type = mbis";
+        read_sync_bool(input.constraint_mbis_atom_dipole);
+        this->add_item(item);
+    }
+    {
         Input_Item item("constraint_start_constrained");
         item.annotation = "start directly in the constrained phase with an initial mu";
         item.category = "Constraint";

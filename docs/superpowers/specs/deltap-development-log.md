@@ -8503,3 +8503,62 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 本机无 `/root/.bohrium/bohr`、`lbg` 未登录 → 提交在 bohrium_vtnn 执行。
 - 文件：`cloud_tests/{build_jobs.sh,generate.sh,generate_submission.py,.env.example,README.md,
   jobs/,submit/}`、`2026-11-30-mbis-cloud-submission-config.md`、本日志。
+
+## 2026-12-01 (S6.111): 约束测试 DRHO 收敛曲线重绘（不收敛案例图谱）
+
+- 纯分析轮。盘点 `tests/`：1061 个文件含 DRHO/审计标记，714 个含迭代曲线，
+  其中**不收敛/崩溃 52 个**；解析规则 = ITER 表倒数第二列为 DRHO
+  （兼容 PW 与自旋两种表头），脚本与图片归档于
+  `docs/superpowers/specs/2026-12-01-scf-drho-replot/`。
+- 不收敛三种形态：①失控漂移（MgO δ=−2.0，800 步，ETOT 上移 50 eV 后触发
+  C-29 崩溃）；②平台期拉锯（Fe₂ alloc 无保护变体在 1e-7→1e-2 间振荡，
+  trust-region 变体收敛到 1e-10）；③预算耗尽（trust39@200→7e-7、
+  m5_dipole→2e-6、FeO DFT+U+DS@50→2e-5）。
+- 归档缺口：FeO 扫描与 MgO S1–S4 的 stdout 已裁剪，DRHO 轨迹不可考，
+  仅存 outer 步 .audit；后续测试应保留完整 running_scf.log。
+- 文件：`2026-12-01-scf-drho-replot.md`、`2026-12-01-scf-drho-replot/plot_drho.py`、
+  fig1–fig5、本日志。
+
+## 2026-12-01 (S6.112): dipole 用 MBIS 分区方案可行性 + 数值探针
+
+- 结论：**分区只改变分解、不改变总偶极**。`Σ_A w_A=1 ⇒ ∫ρr = Σ_A(N_A R_A+p_A)`，
+  故完整分区和恒等于坐标偶极 `ΣZ R−∫ρr`；作为约束与现有 DipoleMolecular 等价
+  （无增益）。真正增量是逐盆偶极 `p_A` 分解/局部约束。
+- 数值探针 `tools/mbis_dipole_probe.py`（复用 `mbis_prototype.read_cube`）：
+  - H₂O 192³：恒等式残差 **1.45e-14**，POU=0，ΣN−N_elec=0，|D|=0.7654 e·Bohr，
+    monopole |D_mon|=0.9898，basin |p_el|=0.2244（**占 29.3%**）；
+  - 12 原子水盒 125³：残差 **1.10e-13**，|D|=1.4635，basin 占 **27.8%**；
+  - BN bulk 64³（仅机精度对照）：残差 0，basin 占 49.2%（bulk 偶极无物理意义）。
+  → 观测层可行（分解精确）；**monopole-only 近似误差 ~29%**，不能替代真偶极约束。
+- 约束通道：完整分区和≡现有；monopole 需 `cw=ΣR_A w_A` + 显式坐标项；
+  逐盆 p_A 是全新局部可观测量，受 S6.100 LICQ 限。建议优先做 M1 观测分解。
+- 文件：`2026-12-01-mbis-dipole-partition-feasibility.md`、
+  `tools/mbis_dipole_probe.py`、本日志。
+
+## 2026-12-01 (S6.113): 周期偶极：Berry 相位 vs saw 场 vs MBIS 分区
+
+- 问题：周期体系偶极是否必须 Berry（DeltaP 的 Γ 估计）？MBIS 能否替代？
+- 结论：**看目标**。bulk 物理极化 P/Z*/刚度 → 必须 Berry 相位（`deltap_berry.cpp`
+  的 Wilson loop `Γ_I`，mod e·a/Ω 多值）；有真空回返区的周期约束 → `DipoleSaw`
+  （S6.94 已验证 fixed-μ saw ≡ 电场，ETOT 差 1e-7 eV）；分子 → `DipoleMolecular`。
+- **MBIS 是密度基**：能给出周期相容的分解（`N_A,p_A`，离子极限逼近 Berry），
+  但拿不到 k 间重叠相位、不消除模晶格多值、无 branch/gauge 机制 →
+  **不能替代 Berry 做 bulk 极化**；S6.112 的"分区和≡∫ρr"在周期下同样病态。
+- saw 边界（既有文档）：零平均锯齿场，return/decay 区必须在真空；bulk 改用
+  slab+真空或 finite-field/Berry。
+- 文件：`2026-12-01-periodic-dipole-berry-vs-mbis.md`、本日志。
+
+## 2026-12-01 (S6.114): MBIS 极化分解工具 `tools/mbis_polarization.py`
+
+- 新增工具：逐原子 `N_A/q_A/p_A/D_A/P_A` + 总偶极 + 恒等式/POU/电子数审计，
+  stdout 报告 + `--json`；复用 `mbis_prototype.read_cube/coords`，不改 ABACUS 源码。
+- 数学：`D=Σ_A(Z_A−N_A)R_A−Σ_A p_A`，独立核对 `D_direct=ΣZ R−∫ρr`；
+  真空点 `S=0` 记入 `unassigned_electrons`，不污染 POU。
+- 验收（单测 5/5）：H₂O 残差 **1.38e-14**、`|D|=0.765362` e·Bohr（Debye 1.945）；
+  水盒残差 **1.08e-13**、`|D|=1.463461`；BN 残差 0（bulk 偶极仅作恒等式对照）；
+  两次运行 stdout/JSON bit-identical。详见
+  `2026-12-01-mbis-polarization-decomposition-test.md`。
+- 修复：非中性阈值 1e-6→1e-4（避免 cube 积分误差 ~1e-5 误报）；设计文档同步。
+- 已知：逐原子 `D_A` 原点相关（大数相消），只有总和物理；v1 不含自旋/周期/Berry。
+- 文件：`tools/mbis_polarization.py`、`tools/test_mbis_polarization.py`、
+  设计/测试文档、本日志。

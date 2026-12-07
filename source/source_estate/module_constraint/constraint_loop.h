@@ -545,6 +545,11 @@ class ConstraintLoop
     // Module A reporter state (see the public accessors above).
     void update_dipole(const double* const* rho, const int nspin);
     void print_dipole_report() const;
+    // Per-atom MBIS basin dipole report (pure observation, default off).
+    void update_mbis_atom_dipole(const double* const* rho, const int nspin);
+    void print_mbis_atom_dipole_report() const;
+    bool mbis_atom_dipole_report_ = false;
+    WeightGrid::BasinDipoleReport mbis_atom_dipole_;
     bool dipole_report_ = false;
     std::string dipole_frame_ = "molecular";
     double dipole_saw_pos_max_ = -1.0; // -1 = auto (lowest-density plane)

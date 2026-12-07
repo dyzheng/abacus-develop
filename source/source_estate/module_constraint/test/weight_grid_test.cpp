@@ -1106,3 +1106,66 @@ TEST_F(WeightGridTest, DerivFragmentConstraint)
         }
     }
 }
+
+TEST_F(WeightGridTest, MbisBasinDipoleClosure)
+{
+    // Synthetic smooth density: one Gaussian blob per atom.  The absolute
+    // electron count is irrelevant; the test only checks the partition
+    // identity and closure of the new per-atom basin dipole report.
+    std::vector<double> rho(rhopw->nrxx, 0.0);
+    const auto pos = h2o_test_positions(*ucell);
+    const double sigma = 0.8; // Bohr
+    for (int ir = 0; ir < rhopw->nrxx; ++ir)
+    {
+        const int i = ir / (rhopw->ny * rhopw->nplane);
+        const int j = ir / rhopw->nplane - i * rhopw->ny;
+        const int k = ir % rhopw->nplane + rhopw->startz_current;
+        const ModuleBase::Vector3<double> rf(
+            static_cast<double>(i) / rhopw->nx,
+            static_cast<double>(j) / rhopw->ny,
+            static_cast<double>(k) / rhopw->nz);
+        const ModuleBase::Vector3<double> r = rf * ucell->latvec * ucell->lat0;
+        for (const auto& R : pos)
+        {
+            const double d2 = (r.x - R[0]) * (r.x - R[0])
+                              + (r.y - R[1]) * (r.y - R[1])
+                              + (r.z - R[2]) * (r.z - R[2]);
+            rho[ir] += std::exp(-d2 / (2.0 * sigma * sigma));
+        }
+    }
+    const double dV = rhopw->omega / static_cast<double>(rhopw->nxyz);
+    double nelec = 0.0;
+    for (int ir = 0; ir < rhopw->nrxx; ++ir)
+    {
+        nelec += rho[ir] * dV;
+    }
+
+    // The fake UPF fixture leaves zv at zero; MBIS needs real valence
+    // charges, and the closure check uses them consistently on both sides.
+    ucell->atoms[0].ncpp.zv = 6.0;
+    ucell->atoms[1].ncpp.zv = 1.0;
+
+    constraint::WeightGrid wg(*ucell, rhopw, radii,
+                              constraint::WeightType::MBIS);
+    wg.build_mbis(rho);
+
+    constraint::WeightGrid::BasinDipoleReport rep;
+    ASSERT_TRUE(wg.basin_dipole_report(rho, rep));
+    EXPECT_EQ(rep.nat, ucell->nat);
+    EXPECT_NEAR(rep.nelec, nelec, 1e-10);
+    EXPECT_NEAR(rep.sum_N, nelec, 1e-10);
+    EXPECT_LT(rep.identity_residual, 1e-6);
+    for (const auto& a : rep.atoms)
+    {
+        EXPECT_TRUE(std::isfinite(a.N));
+        EXPECT_TRUE(std::isfinite(a.p.x));
+        EXPECT_TRUE(std::isfinite(a.D.x));
+    }
+
+    // A Becke grid has no MBIS weights: the report must refuse.
+    constraint::WeightGrid becke(*ucell, rhopw, radii,
+                                 constraint::WeightType::Becke);
+    becke.build();
+    constraint::WeightGrid::BasinDipoleReport bad;
+    EXPECT_FALSE(becke.basin_dipole_report(rho, bad));
+}

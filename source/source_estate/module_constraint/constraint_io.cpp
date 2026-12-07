@@ -1866,6 +1866,14 @@ ConfigStatus configure_from_inputs(ConstraintConfig& cfg,
         return ConfigStatus::ERROR;
     }
     cfg.dipole_report = PARAM.inp.constraint_dipole_report;
+    cfg.mbis_atom_dipole = PARAM.inp.constraint_mbis_atom_dipole;
+    // Guard: the basin dipole reporter reads a collinear charge density and
+    // is not wired for the four-component non-collinear layout.
+    if (cfg.mbis_atom_dipole && PARAM.inp.nspin == 4)
+    {
+        error = "constraint_mbis_atom_dipole is not implemented for nspin = 4";
+        return ConfigStatus::ERROR;
+    }
     cfg.dipole_frame = PARAM.inp.constraint_dipole_frame;
     cfg.dipole_saw_pos_max = PARAM.inp.constraint_dipole_saw_pos_max;
     cfg.dipole_saw_pos_dec = PARAM.inp.constraint_dipole_saw_pos_dec;

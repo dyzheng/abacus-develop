@@ -363,6 +363,7 @@ static void fill_h2o_rho(const UnitCell& uc, const ModulePW::PW_Basis& pw,
         rho[ir] = v;
     }
 }
+
 } // namespace
 
 TEST(WeightGridMpiTest, MbisDistributedMatchesSerial)
@@ -387,6 +388,7 @@ TEST(WeightGridMpiTest, MbisDistributedMatchesSerial)
     const int nat = wg.nat();
     const int nxyz = rhopw.nx * rhopw.ny * rhopw.nz;
     std::vector<double> ref(static_cast<std::size_t>(nat) * nxyz, 0.0);
+    double ref_maxdev = 0.0;
     if (GlobalV::MY_RANK == 0)
     {
         ModulePW::PW_Basis refpw;
@@ -401,8 +403,14 @@ TEST(WeightGridMpiTest, MbisDistributedMatchesSerial)
         for (int alpha = 0; alpha < nat; ++alpha)
             for (int ir = 0; ir < nxyz; ++ir)
                 ref[static_cast<std::size_t>(alpha) * nxyz + ir] = cw[alpha][ir];
+        ref_maxdev = wg_ref.max_partition_deviation();
     }
     MPI_Bcast(ref.data(), static_cast<int>(ref.size()), MPI_DOUBLE, 0, MPI_COMM_WORLD);
+    MPI_Bcast(&ref_maxdev, 1, MPI_DOUBLE, 0, MPI_COMM_WORLD);
+
+    // The MBIS partition-of-unity audit must be pool-global: every rank has to
+    // report the same value the serial reference sees, not a rank-local max.
+    EXPECT_NEAR(wg.max_partition_deviation(), ref_maxdev, 1e-12);
 
     const auto& cw = wg.constraint_weights();
     const int nz = rhopw.nz;

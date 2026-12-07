@@ -284,9 +284,10 @@ void constraint_stress(const WeightGrid& wg,
         ModuleBase::WARNING_QUIT("constraint_stress",
                                  "Hirshfeld constraint stress is not implemented");
     }
-    // Defense-in-depth: MBIS stress (frozen-partition strain derivative) is not
-    // implemented. build_derivatives already aborts earlier, but guard here too
-    // so a bypass cannot silently return a Becke-derived (wrong) stress.
+    // MBIS stress is the frozen-partition strain derivative produced by the
+    // MBIS-specific path (build_mbis_derivatives / direct device contraction).
+    // It is computed but has not been FD-validated, so tests treat MBIS stress
+    // as a smoke check only; it must never fall back to a Becke kernel.
 
     // Guard: one multiplier and one channel profile per constraint.
     if (static_cast<int>(mu.size()) != nalpha

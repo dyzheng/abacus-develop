@@ -62,6 +62,8 @@ struct ConstraintConfig
     std::string dipole_frame = "molecular"; // "molecular" | "saw"
     double dipole_saw_pos_max = -1.0;       // -1 = auto lowest-density plane
     double dipole_saw_pos_dec = 0.1;        // fractional decay width
+    // Per-atom MBIS basin dipole report (pure observation, default off).
+    bool mbis_atom_dipole = false;
     std::vector<ConstraintTarget> targets;
     // M4 (module D) ALM schedule.
     double alm_k = 0.0; // 0 = auto (0.5/|chi|); >0 = explicit global k (Ry/e)

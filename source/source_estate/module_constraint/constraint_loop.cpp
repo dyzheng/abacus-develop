@@ -593,6 +593,16 @@ void ConstraintLoop::build_geometry(
     dipole_frame_ = cfg_.dipole_frame;
     dipole_saw_pos_max_ = cfg_.dipole_saw_pos_max;
     dipole_saw_pos_dec_ = cfg_.dipole_saw_pos_dec;
+    // ---- Per-atom MBIS basin dipole reporter arming (pure observation) ----
+    mbis_atom_dipole_report_ = cfg_.mbis_atom_dipole && wg_->is_mbis();
+    // Branch: the report was requested without an MBIS partition -> refuse
+    // silently as an observation, but tell the user why it will not appear.
+    if (cfg_.mbis_atom_dipole && !wg_->is_mbis())
+    {
+        ModuleBase::WARNING("ConstraintLoop::build_geometry",
+            "constraint_mbis_atom_dipole requires constraint_weight_type=mbis; "
+            "the per-atom dipole report is disabled for this run");
+    }
     saw_resolved_ = false;
     dipole_ref_valid_ = false;
     delta_v_latest_ = 0.0;
@@ -1157,6 +1167,11 @@ void ConstraintLoop::observe(const int iter, const double* const* rho,
     {
         update_dipole(rho, nspin);
     }
+    // Per-atom MBIS basin dipole observation; never feeds the loop.
+    if (mbis_atom_dipole_report_)
+    {
+        update_mbis_atom_dipole(rho, nspin);
+    }
     (void)iter;
 }
 
@@ -1481,6 +1496,66 @@ double ConstraintLoop::q_dip(bool& valid) const
     }
     return DipoleObserver::charge_transfer(dipole_latest_, dipole_ref_,
                                            frag_a_, frag_b_);
+}
+
+void ConstraintLoop::update_mbis_atom_dipole(const double* const* rho,
+                                             const int nspin)
+{
+    const int nrxx = wg_->nrxx();
+    // Guard: no grid means there is nothing to integrate.
+    if (nrxx <= 0 || rho == nullptr)
+    {
+        return;
+    }
+    std::vector<double> rho_total(nrxx, 0.0);
+    for (int is = 0; is < nspin; ++is)
+    {
+        for (int ir = 0; ir < nrxx; ++ir)
+        {
+            rho_total[ir] += rho[is][ir];
+        }
+    }
+    if (!wg_->basin_dipole_report(rho_total, mbis_atom_dipole_))
+    {
+        mbis_atom_dipole_report_ = false;
+        ModuleBase::WARNING("ConstraintLoop::update_mbis_atom_dipole",
+            "MBIS basin dipole report unavailable (weights not built?); "
+            "the per-atom dipole report is disabled for this run");
+    }
+}
+
+void ConstraintLoop::print_mbis_atom_dipole_report() const
+{
+    const auto& r = mbis_atom_dipole_;
+    GlobalV::ofs_running
+        << "[constraint] MBIS atom-dipole report "
+           "(frame=molecular, direct displacement)\n";
+    // diff = sum_N - Ne; unassigned electrons are the cutoff-truncated part
+    // that belongs to no basin (positive when a radial cutoff is in effect).
+    GlobalV::ofs_running << "  Ne=" << r.nelec << "  sum_N=" << r.sum_N
+                         << "  diff=" << (r.sum_N - r.nelec)
+                         << "  unassigned=" << (r.nelec - r.sum_N) << "\n";
+    GlobalV::ofs_running
+        << "  iat   Zv      N_A        q_A"
+           "        p_A(x,y,z)                     D_A(x,y,z)"
+           "                     |D_A|\n";
+    for (std::size_t i = 0; i < r.atoms.size(); ++i)
+    {
+        const auto& a = r.atoms[i];
+        GlobalV::ofs_running
+            << "  " << i << "  " << (a.q + a.N) << "  " << a.N << "  " << a.q
+            << "  [" << a.p.x << " " << a.p.y << " " << a.p.z << "]"
+            << "  [" << a.D.x << " " << a.D.y << " " << a.D.z << "]"
+            << "  " << a.D.norm() << "\n";
+    }
+    GlobalV::ofs_running
+        << "  total D_part = (" << r.D_part.x << ", " << r.D_part.y << ", "
+        << r.D_part.z << ")  D_direct = (" << r.D_direct.x << ", "
+        << r.D_direct.y << ", " << r.D_direct.z
+        << ")  identity residual = " << r.identity_residual << " e*Bohr\n";
+    GlobalV::ofs_running
+        << "  note: p_A is the basin-local dipole; D_A is origin-dependent "
+           "(only the sum is physical).\n";
 }
 
 void ConstraintLoop::print_dipole_report() const
@@ -2769,6 +2844,11 @@ void ConstraintLoop::final_report()
     if (dipole_report_)
     {
         print_dipole_report();
+    }
+    // Per-atom MBIS basin dipole block (independent switch, MBIS only).
+    if (mbis_atom_dipole_report_)
+    {
+        print_mbis_atom_dipole_report();
     }
 }
 

@@ -34,6 +34,40 @@ enum class WeightType
 class WeightGrid
 {
   public:
+    /// Per-atom MBIS basin dipole decomposition (all dipoles in e*Bohr).
+    struct BasinDipole
+    {
+        double N = 0.0;                    ///< basin electrons N_A
+        double q = 0.0;                    ///< net charge Zv - N_A
+        ModuleBase::Vector3<double> R{0, 0, 0}; ///< Cartesian position (Bohr)
+        ModuleBase::Vector3<double> p{0, 0, 0}; ///< basin dipole p_A
+        ModuleBase::Vector3<double> D{0, 0, 0}; ///< contribution q*R - p_A
+    };
+
+    /// Summary of the per-atom MBIS basin dipole decomposition.
+    struct BasinDipoleReport
+    {
+        int nat = 0;
+        double nelec = 0.0;      ///< integral of rho over the grid
+        double sum_N = 0.0;      ///< sum of the basin electron counts
+        ModuleBase::Vector3<double> D_part{0, 0, 0};   ///< sum of D_A
+        ModuleBase::Vector3<double> D_direct{0, 0, 0}; ///< sum Z*R - int rho*r
+        double identity_residual = 0.0; ///< |D_part - D_direct|
+        std::vector<BasinDipole> atoms;
+    };
+
+    /**
+     * @brief Per-atom MBIS basin dipole decomposition for a collinear density.
+     *
+     * Requires build_mbis(rho_total) to have run for the same density.  The
+     * direct grid-to-atom displacement is used, matching the Python reference
+     * tool (valid for isolated molecules/clusters; bulk total dipole is
+     * ill-defined).  Returns false when this is not an MBIS grid or the
+     * weights/layout are not ready.
+     */
+    bool basin_dipole_report(const std::vector<double>& rho_total,
+                             BasinDipoleReport& out) const;
+
     /**
      * @param ucell        Unit cell with atomic positions (taud).
      * @param rho_basis    PW density grid (rank-local domain decomposition).
