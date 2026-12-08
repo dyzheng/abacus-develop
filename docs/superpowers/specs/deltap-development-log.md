@@ -8688,3 +8688,13 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 文件：`dassp_loop.cpp`（+`run_dassp_density_step`）、`spin_constrain.h`、`template_helpers.cpp`、
   `esolver_ks_lcao.cpp`、本文档 §10、本日志。
 - 下一步（S3e'）：iter_init 绕过混合 + Y-迭代（η），对照 BFGS。
+
+## 2026-12-08 (S6.123): DASSP S3e′ 内层 ADMM——单位/度量失配（撤回 v2）
+
+- 内层 ADMM（frozen H，X=eigen(A) 稠密广义本征，Y 步 G=H+Λ+β(Y−P)，η=1/β）：`ABA_DASSP_REAL=1`
+  实测 `feas≈4e-15`（约束精确）但 `FINAL_ETOT=-9519.65 eV`（应 −6777.70）——非物理。
+- 根因：真实 KS `grad f=Fock`(Ry) 而 `Y` 无量纲，`Y−=η·Ghat`（η=1/β）量纲失配 → Y 爆掉失去
+  密度结构。需"Fock→密度更新"的度量/预条件（复用 SCF 混合/响应），研究级，非调 β。
+- 处置：撤回 v2，恢复 v1（简单仿射投影，物理有界 ETOT≈−6777.82，gated）；默认 dassp 稳定
+  BFGS 回退，无回归。Bcc-Fe₂ on-site Gram 良态，DASSP 结构优势不在本问题触发。
+- 文件：`dassp_loop.cpp`（v2 撤回）、本文档 §11、本日志。
