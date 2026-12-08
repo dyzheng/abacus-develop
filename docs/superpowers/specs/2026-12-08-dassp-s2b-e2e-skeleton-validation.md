@@ -132,3 +132,23 @@ grep -i "falling back" OUT.*/warning.log
 - 构建：仅重编 `dassp_loop.cpp`+relink，EXIT=0；回退 BFGS 不变。
 - 下一步（S3d）：用已验证的 `W_a(k)`/`Q_a` 实现 Y-step（`G=H(Y)+(1-δ)Λ+β(Y−P)`、仿射投影、
   `H(Y)` 重建、λ 写回），np=1 与 BFGS 对照。
+
+---
+
+## 9. S3d 增量（2026-12-08）：Y 步数学在真实密度上验证
+
+- `run_dassp_loop` 加 opt-in `ABA_DASSP_YSTEP=1`（outer_step==1、np=1、z-only 约束）：
+  在真实密度上算 `Qz=Σ_k Tr((σ_z⊗P_a)Y)`、算子 Gram 对角
+  `M_aa=Σ_k Tr(P_a P_a)`、目标 `b_z`、仿射投影乘子 `μ=(b−Q)/M_aa`。
+- 实测 `dassp_fe2_s4`（nspin=4，Bcc Fe₂）：
+  ```
+  iat=0 Qz=2.15753 bz=2 Maa=264.352 mu_affine=-5.96e-4
+  iat=1 Qz=-2.19943 bz=-2 Maa=264.352 mu_affine=+7.54e-4
+  ```
+  → Y 步的 `Q/M/μ` 在真实密度上良定、有限。
+- **关键结论（集成边界）**：`μ_affine=(b−Q)/M` 单位为 μB（`M` 是算子 Gram，非响应 χ），
+  **不是物理 λ（Ry）**。要把 Y 步的密度偏移转成 DeltaSpin 的 λ 势，需要响应
+  `χ=dQ/dλ`；因此忠实的 Y 步写回 + 电荷自洽单环 **必须拦截 esolver 的密度更新**
+  （用 DASSP 的 Y 更新替代 Broyden 混合），这是剩余的 SCF 级集成（见重构设计 §3.1/§3.3）。
+- 构建仅重编 `dassp_loop.cpp`+relink EXIT=0；回退 BFGS 不变。
+- 已具备、可复用的验证件：广义本征 X 步（§7）、旋量 W_a/矩表示（§8）、Y 步 Q/M/μ（本节）。

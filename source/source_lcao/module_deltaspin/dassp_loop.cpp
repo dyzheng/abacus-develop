@@ -187,6 +187,97 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_loop(int oute
         }
     }
 
+    // Branch: opt-in Y-step math validation. Computes, on the real density, the
+    // operator Gram diagonal M_aa = sum_k Re Tr(P_a P_a), the moment Q_z, the
+    // target b_z, and the affine-projection multiplier mu = (b - Q)/M_aa for
+    // z-only constraints. Shows the Y-step quantities are well-posed before the
+    // density write-back is wired. Read-only; falls back afterwards.
+    if (std::getenv("ABA_DASSP_YSTEP") != nullptr && this->nspin_ == 4
+        && outer_step == 1 && this->p_operator != nullptr && this->dm_ != nullptr
+        && this->ParaV != nullptr && this->npol_ == 2)
+    {
+        auto* op = static_cast<hamilt::DeltaSpin<
+            hamilt::OperatorLCAO<std::complex<double>, std::complex<double>>>*>(
+            this->p_operator);
+        const auto& clist = op->get_constraint_atom_list();
+        const int nrow = this->ParaV->nrow;
+        const int ld = this->dm_->get_DMK_nrow();
+        // Branch: z-only, serial, square, even-spinor constraints only.
+        bool zonly = true;
+        for (int iat = 0; iat < this->get_nat(); ++iat)
+        {
+            if (clist[iat] && iat < static_cast<int>(this->constrain_.size()))
+            {
+                const auto& cr = this->constrain_[iat];
+                if (cr.x != 0 || cr.y != 0 || cr.z == 0)
+                {
+                    zonly = false;
+                }
+            }
+        }
+        if (zonly && nrow == ld && this->ParaV->ncol == nrow
+            && nrow % 2 == 0 && nrow == this->ParaV->get_global_row_size())
+        {
+            const int nk = this->kv_.get_nks();
+            this->cal_mi_lcao(0);
+            std::vector<double> Qz(static_cast<int>(this->Mi_.size()), 0.0);
+            std::vector<double> Maa(static_cast<int>(this->Mi_.size()), 0.0);
+            for (int ik = 0; ik < nk; ++ik)
+            {
+                const std::complex<double>* Y = this->dm_->get_DMK_pointer(ik);
+                for (int iat = 0; iat < this->get_nat(); ++iat)
+                {
+                    if (!clist[iat])
+                    {
+                        continue;
+                    }
+                    const auto* pre = op->get_pre_hr(iat);
+                    const int nb = pre->get_nbasis();
+                    if (nb != nrow)
+                    {
+                        continue;
+                    }
+                    std::vector<std::complex<double>> Pk(
+                        static_cast<size_t>(nb) * nb, 0.0);
+                    folding_HR(*pre, Pk.data(), this->kv_.kvec_d[ik], nb, 1);
+                    for (int r = 0; r < nb; ++r)
+                    {
+                        for (int c = 0; c < nb; ++c)
+                        {
+                            const std::complex<double> W =
+                                Pk[static_cast<size_t>(r) + static_cast<size_t>(c) * nb];
+                            // M_aa accumulates Re Tr(P_a P_a) = sum |P_a|^2.
+                            Maa[iat] += std::norm(W);
+                            // Qz = sigma_z-weighted trace against the DMK.
+                            const bool rUP = (r % 2 == 0);
+                            const bool cUP = (c % 2 == 0);
+                            if (rUP == cUP)
+                            {
+                                const std::complex<double> Ycr =
+                                    Y[static_cast<size_t>(c) + static_cast<size_t>(r) * ld];
+                                Qz[iat] += (rUP ? 1.0 : -1.0) * std::real(W * Ycr);
+                            }
+                        }
+                    }
+                }
+            }
+            for (int iat = 0; iat < this->get_nat(); ++iat)
+            {
+                if (!clist[iat])
+                {
+                    continue;
+                }
+                const double bz = this->target_mag_[iat].z;
+                const double mu_aff = (Maa[iat] > 1e-30)
+                                          ? (bz - Qz[iat]) / Maa[iat] : 0.0;
+                GlobalV::ofs_running
+                    << "[dassp-ystep] iat=" << iat << " Qz=" << Qz[iat]
+                    << " bz=" << bz << " Maa=" << Maa[iat]
+                    << " mu_affine=(b-Q)/M=" << mu_aff << "\n";
+            }
+        }
+    }
+
     // Branch: opt-in X-step validation on the real generalized KS problem.
     // This checks dassp::herm_eigh_generalized on the actual H(k), S(k) without
     // touching the density matrix: it must reproduce H X = S X diag(ev) and

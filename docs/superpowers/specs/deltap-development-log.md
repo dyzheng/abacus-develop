@@ -8665,3 +8665,14 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 构建仅重编 `dassp_loop.cpp`+relink EXIT=0；回退 BFGS 不变。
 - 文件：`dassp_loop.cpp`、本日志、`2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §8。
 - 下一步（S3d）：用已验证 `W_a(k)/Q_a/M_ab` 实现 Y-step + `H(Y)` 重建 + λ 写回，对照 BFGS。
+
+## 2026-12-08 (S6.121): DASSP S3d——Y 步数学在真实密度上验证 + 集成边界明确
+
+- `run_dassp_loop` 加 opt-in `ABA_DASSP_YSTEP=1`：真实密度上算 `Qz`、`M_aa=Σ_k Tr(P_aP_a)`、
+  `μ=(b−Q)/M_aa`。实测 `dassp_fe2_s4`：`Qz=±2.16, bz=±2, Maa=264.35, μ_affine≈∓6e-4/7e-4`。
+- 结论：Y 步 `Q/M/μ` 良定；但 `μ_affine` 单位 μB（M 为算子 Gram），非物理 λ（Ry）。
+  忠实 Y 步写回+电荷自洽必须拦截 esolver 密度更新（DASSP Y 替代 Broyden 混合）——
+  剩余 SCF 级集成（重构设计 §3.1/§3.3）。
+- 已验证可复用件：X 步广义本征（S6.119）、旋量 W_a/矩表示（S6.120）、Y 步 Q/M/μ（S6.121）。
+- 文件：`dassp_loop.cpp`、本日志、`2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §9。
+- 下一步（S3e）：esolver 侧接密度更新（DASSP Y 替代混合）+ H(Y) 重建 + 单环收敛，np=1 对照 BFGS。
