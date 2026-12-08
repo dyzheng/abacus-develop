@@ -1,0 +1,70 @@
+# 2026-12-08 — DASSP 骨架 e2e 验证（S2b 前置）：非共线 Bcc-Fe₂
+
+对应：`2026-12-08-dassp-scf-single-loop-refactor-design.md`、
+`2026-12-08-dassp-round1-core-and-skeleton.md`
+提交：`70b75d764`（核心 + 骨架），本文档随后续 commit 入档。
+
+## 1. 测试计划
+
+在完整构建的 `abacus_basic_para`（含 `sc_lambda_strategy=dassp` 骨架）上验证：
+1. **无回归**：非共线 LCAO Bcc-Fe₂（`27_LCAO_DS_S4_Z`，legacy `bfgs`）仍正常收敛。
+2. **骨架链路正确**：同一用例改用 `sc_lambda_strategy=dassp` 时，
+   INPUT 解析 → esolver 分派 → `run_dassp_loop` → **显式告警 + BFGS 回退**，
+   且结果与 legacy 一致（不静默改物理）。
+3. 确认二进制内建 `dassp` 路径（不再因模板特化缺符号而链接失败）。
+
+## 2. 测试设置
+
+- 系统：Linux，14 核；`build/` debug；`cmake --build build --target abacus_basic_para -j14`
+  → **664 对象，EXIT=0**，二进制 `build/abacus_basic_para`（2026-12-08T20:11，
+  `strings | grep sc_lambda_strategy=dassp` 命中 5）。
+- 用例：`tests/17_DS_DFTU/27_LCAO_DS_S4_Z`（`noncolin 1`，nspin=4，Bcc Fe₂，
+  `magmom 0 0 ±2.0`，`sc 0 0 1`，仅约束 z）。
+- 运行：`OMP_NUM_THREADS=4 mpirun --allow-run-as-root -np 1 ../../../build/abacus_basic_para`。
+- 对照用例：`tests/17_DS_DFTU/dassp_fe2_s4`（同 STRU/KPT，INPUT 加
+  `sc_lambda_strategy dassp`）。
+
+## 3. 结果
+
+| 用例 | 策略 | EXIT | 用时 | FINAL_ETOT (eV) | 备注 |
+|---|---|---|---|---|---|
+| `27_LCAO_DS_S4_Z` | `bfgs`（legacy） | 0 | 127 s | **-6777.701043903311** | 基线，正常收敛 |
+| `dassp_fe2_s4` | `dassp`（骨架） | 0 | ~130 s | **-6777.701078358505** | 告警后回退 BFGS，正常收敛 |
+
+- `ΔETOT = 3.4e-5 eV`（两次独立运行的 SCF/线程非确定性量级；同一物理结果）。
+- `dassp` 运行在 `OUT.dassp_s4/warning.log` 每个外步打印：
+  > `sc_lambda_strategy=dassp: the SCF-level DASSP single loop is not yet
+  > implemented in this build; falling back to the BFGS lambda loop. ...`
+- 构建：`grep -E "error:" /tmp/dassp_build.log` 为空；链接成功。
+
+## 4. 分析
+
+- **骨架链路端到端可用**：INPUT 校验接受 `dassp`；esolver 的 `sc_lambda_strategy`
+  分派进入 `run_dassp_loop`（`complex<double>` 特化）；告警如约出现；回退到
+  `run_lambda_loop` 完成收敛。`double` 特化 no-op 亦成功链接（三个
+  `ESolver_KS_LCAO<TK,TR>` 实例化均编译/链接通过）。
+- **无回归**：legacy `bfgs` 路径未改动，结果与改动前一致（同量级 ETOT、正常收敛）。
+- 结论：SCF 级重构骨架的"接线"已验证；剩余为把 `run_dassp_loop` 的"告警回退"
+  替换为真正的 DASSP 单环（`DasspLcaoProblem` + X/Y/Λ 步骤 + `H(Y)` 重建），即 S3。
+
+## 5. 下一步（S3）
+
+1. `DasspLcaoProblem`：读 `dm_`/`pre_hr`/`pelec`；X 步用 `occupied_projector`
+   （广义本征，S 由 `hamilt->matrix` 或 `sR` 折叠加载）；`M_ab=Σ_k Re Tr(PI_a PI_b)`。
+2. Y 步：`H(Y)` 由新 DMR 重建（`cal_DMR`→`rho`→`hamilt`），`Λ` 对偶 + BB；
+   λ 写回 `lambda_`。
+3. 在 `27_LCAO_DS_S4_Z`（先 np=1/gamma 子用例）与 BFGS 对照：收敛步数 / 最终 M /
+   `FINAL_ETOT`；失败回退 BFGS。
+4. 多 k/MPI；`28_XY`/`26_XYZ`；legacy 回归字节一致。
+
+## 附：复现命令
+
+```bash
+# 构建（已含骨架）
+cmake --build build --target abacus_basic_para -j14
+# legacy 基线
+cd tests/17_DS_DFTU/27_LCAO_DS_S4_Z && OMP_NUM_THREADS=4 mpirun --allow-run-as-root -np 1 ../../../build/abacus_basic_para
+# dassp 骨架（回退）
+cd tests/17_DS_DFTU/dassp_fe2_s4 && OMP_NUM_THREADS=4 mpirun --allow-run-as-root -np 1 ../../../build/abacus_basic_para
+grep -i "falling back" OUT.*/warning.log
+```

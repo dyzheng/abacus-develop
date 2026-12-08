@@ -8609,3 +8609,19 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 未改 ABACUS 源码/构建（`dassp_solver.h` 仍为 header-only 单测核心）；骨架不变。
 - 下一步：S2b 接 `DasspLcaoProblem`（读 `dm_`/`pre_hr`/`pelec`，X 步 `occupied_projector`
   + `diag_hegvd`，`M_ab=Σ_k Re Tr(PI_a PI_b)`），需全量构建/运行窗口。
+
+## 2026-12-08 (S6.117): DASSP 骨架 e2e 验证（非共线 Bcc-Fe₂，legacy + dassp 回退）
+
+- 全量构建：`cmake --build build --target abacus_basic_para -j14` → **664 对象，EXIT=0**，
+  二进制内建 `sc_lambda_strategy=dassp`（strings 命中 5），无 error。
+- `27_LCAO_DS_S4_Z`（noncolin 1，nspin=4，Bcc Fe₂，z 约束 M=±2.0）：
+  - legacy `bfgs`：EXIT=0，127 s，`FINAL_ETOT=-6777.701043903311 eV`（基线，无回归）。
+  - `dassp`（骨架）：EXIT=0，`FINAL_ETOT=-6777.701078358505 eV`；`warning.log` 每外步打印
+    "SCF-level DASSP single loop is not yet implemented ... falling back to BFGS"。
+  - ΔETOT 3.4e-5 eV（独立运行非确定性量级，同一物理结果）。
+- 结论：INPUT→esolver 分派→`run_dassp_loop`→BFGS 回退链路端到端可用；`double` 特化
+  no-op 与三个 `ESolver_KS_LCAO<TK,TR>` 实例化均编译/链接通过；legacy 未受影响。
+- 新增用例 `tests/17_DS_DFTU/dassp_fe2_s4`（INPUT 加 `sc_lambda_strategy dassp`）。
+- 文档：`2026-12-08-dassp-s2b-e2e-skeleton-validation.md`、本日志。
+- 下一步（S3）：用 `DasspLcaoProblem` 实现真正 X/Y/Λ 单环（`occupied_projector` 广义本征 +
+  `M_ab=Σ_k Re Tr(PI_a PI_b)` + `H(Y)` 重建 + λ 写回），先 np=1/gamma，对照 BFGS。
