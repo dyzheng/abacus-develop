@@ -315,6 +315,20 @@ public:
   void run_dassp_loop(int outer_step);
 
   /**
+   * @brief DASSP density-space Y-step (single-loop, experimental).
+   *
+   * @details Applies one DASSP Y-step's exact-feasibility affine projection to
+   * the current density matrix after the KS solve (the X-step), enforcing
+   * Tr(W_a Y) = target for the constrained moments by shifting the DMK along
+   * the constraint operators W_a = sigma_alpha (x) P_a. This replaces the
+   * Broyden charge/DMR mixing of the outer SCF for sc_lambda_strategy=dassp.
+   * Only the serial, non-collinear (nspin=4), z-only-constraint case is handled
+   * here; anything else is a no-op (the normal KS density is used). See
+   * docs/superpowers/specs/2026-12-08-dassp-scf-single-loop-refactor-design.md.
+   */
+  void run_dassp_density_step();
+
+  /**
    * @brief Alternative mode: sweep lambda values linearly for energy landscape mapping.
    *
    * @details Used for debugging or plotting E(lambda) curves. Scans from

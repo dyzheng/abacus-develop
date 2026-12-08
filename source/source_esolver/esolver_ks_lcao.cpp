@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include "esolver_ks_lcao.h"
 #include "source_base/module_external/blacs_connector.h"
 #include "source_cell/module_neighbor/sltk_atom_arrange.h"
@@ -817,20 +818,27 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
 
         if (PARAM.inp.sc_lambda_strategy == "dassp")
         {
-            // Branch: DASSP SCF-level single loop (experimental skeleton). It
-            // replaces the nested BFGS lambda loop; the skeleton currently
-            // falls back to BFGS with a printed notice. iter==1 is skipped
-            // because initial wavefunctions are not available to read moments.
-            if (iter > 1)
+            // Branch: DASSP SCF-level single loop. By default (stable) we fall
+            // back to the BFGS lambda loop with a printed notice. The
+            // experimental density-space Y-step single loop (solve = X-step,
+            // Y-step replaces Broyden mixing) is gated behind ABA_DASSP_REAL
+            // because it does not yet converge (see the post-solve block and
+            // docs/superpowers/specs/2026-12-08-dassp-scf-single-loop-refactor-design.md).
+            if (std::getenv("ABA_DASSP_REAL") == nullptr)
             {
-                sc.set_drho(this->drho);
-                sc.run_dassp_loop(iter - 1);
-                if (!sc.mag_converged())
+                if (iter > 1)
                 {
-                    sc.set_mag_converged(true);
+                    sc.set_drho(this->drho);
+                    sc.run_dassp_loop(iter - 1);
+                    if (!sc.mag_converged())
+                    {
+                        sc.set_mag_converged(true);
+                    }
+                    skip_solve = true;
                 }
-                skip_solve = true;
             }
+            // else: experimental real single loop -- the solve runs below and
+            // the Y-step is applied after it (not skipped).
         }
         else if (PARAM.inp.sc_lambda_strategy == "linear_scan")
         {
@@ -1032,6 +1040,23 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
     {
         // Lambda loop updated the density matrix (DM) but not the real-space charge density.
         // HSolver was skipped, so we need to sync rho from DM manually.
+        LCAO_domain::dm2rho(this->dmat.dm->get_DMR_vector(), PARAM.inp.nspin, &this->chr);
+    }
+
+    // 3b) DASSP single-loop Y-step (experimental, ABA_DASSP_REAL only): after
+    // the KS solve (X-step), project the DMK onto the constrained moments so
+    // the next Hamiltonian sees the constrained density. This replaces Broyden
+    // charge/DMR mixing for the real single loop; by default (stable fallback)
+    // it is not taken. NOTE: this naive projection currently does not converge
+    // against the still-active Broyden mixing -- a negative-result experiment
+    // kept behind the flag for convergence tuning.
+    if (PARAM.inp.sc_mag_switch && PARAM.inp.sc_lambda_strategy == "dassp"
+        && std::getenv("ABA_DASSP_REAL") != nullptr)
+    {
+        spinconstrain::SpinConstrain<TK>& sc_dassp
+            = spinconstrain::SpinConstrain<TK>::getScInstance();
+        sc_dassp.run_dassp_density_step();
+        // Re-sync rho from the projected DMR so H(Y) is built from it next iter.
         LCAO_domain::dm2rho(this->dmat.dm->get_DMR_vector(), PARAM.inp.nspin, &this->chr);
     }
 

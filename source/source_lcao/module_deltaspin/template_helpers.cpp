@@ -59,6 +59,14 @@ void spinconstrain::SpinConstrain<double>::run_dassp_loop(int outer_step)
 {
 }
 
+/// @brief run_dassp_density_step stub (TK=double): no-op
+// Branch: the collinear double specialization is a linker-only stub; the DASSP
+// density Y-step runs only through the complex<double> specialization.
+template <>
+void spinconstrain::SpinConstrain<double>::run_dassp_density_step()
+{
+}
+
 /// @brief check_rms_stop stub (TK=double): always return false (continue)
 template <>
 bool spinconstrain::SpinConstrain<double>::check_rms_stop(int outer_step,

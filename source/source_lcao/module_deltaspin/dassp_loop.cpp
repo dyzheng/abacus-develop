@@ -390,4 +390,143 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_loop(int oute
     this->run_lambda_loop(outer_step);
 }
 
+/// @brief DASSP density-space Y-step (TK=complex<double>): exact-feasibility
+/// projection of the DMK onto the constrained moments (single-loop, nspin=4).
+template <>
+void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_density_step()
+{
+    ModuleBase::TITLE("module_deltaspin", "run_dassp_density_step");
+
+    // Branch: only the serial, non-collinear, square spinor-DMK case is handled.
+    if (this->nspin_ != 4 || this->npol_ != 2 || this->p_operator == nullptr
+        || this->dm_ == nullptr || this->ParaV == nullptr)
+    {
+        return;
+    }
+    const int nrow = this->ParaV->nrow;
+    const int ld = this->dm_->get_DMK_nrow();
+    const int ncol = this->dm_->get_DMK_ncol();
+    // Branch: distributed/odd layouts are not covered by this dense path.
+    if (nrow % 2 != 0 || ld != nrow || ncol != nrow
+        || nrow != this->ParaV->get_global_row_size())
+    {
+        return;
+    }
+    // Branch: only z-only constraints are projected here (multi-component
+    // sigma_x/sigma_y directions are a future extension).
+    auto* op = static_cast<hamilt::DeltaSpin<
+        hamilt::OperatorLCAO<std::complex<double>, std::complex<double>>>*>(
+        this->p_operator);
+    const auto& clist = op->get_constraint_atom_list();
+    for (int iat = 0; iat < this->get_nat(); ++iat)
+    {
+        if (!clist[iat] || iat >= static_cast<int>(this->constrain_.size()))
+        {
+            continue;
+        }
+        const auto& cr = this->constrain_[iat];
+        if (cr.x != 0 || cr.y != 0 || cr.z == 0)
+        {
+            return;
+        }
+    }
+
+    const int nk = this->kv_.get_nks();
+    const int nat = this->get_nat();
+    // Moments from the current (post-solve) DMR.
+    this->cal_mi_lcao(0);
+    // Operator Gram diagonal M_aa = sum_k Re Tr(P_a P_a) and moments Q_a.
+    std::vector<double> Maa(nat, 0.0);
+    std::vector<double> Qz(nat, 0.0);
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        const std::complex<double>* Y = this->dm_->get_DMK_pointer(ik);
+        for (int iat = 0; iat < nat; ++iat)
+        {
+            if (!clist[iat])
+            {
+                continue;
+            }
+            const auto* pre = op->get_pre_hr(iat);
+            const int nb = pre->get_nbasis();
+            if (nb != nrow)
+            {
+                return;  // unexpected projector size -> skip the whole step
+            }
+            std::vector<std::complex<double>> Pk(
+                static_cast<size_t>(nb) * nb, 0.0);
+            folding_HR(*pre, Pk.data(), this->kv_.kvec_d[ik], nb, 1);
+            for (int r = 0; r < nb; ++r)
+            {
+                for (int c = 0; c < nb; ++c)
+                {
+                    const std::complex<double> W =
+                        Pk[static_cast<size_t>(r) + static_cast<size_t>(c) * nb];
+                    Maa[iat] += std::norm(W);
+                    // sigma_z-weighted moment trace (interleaved spinor layout).
+                    const bool rUP = (r % 2 == 0);
+                    const bool cUP = (c % 2 == 0);
+                    if (rUP == cUP)
+                    {
+                        const std::complex<double> Ycr =
+                            Y[static_cast<size_t>(c) + static_cast<size_t>(r) * ld];
+                        Qz[iat] += (rUP ? 1.0 : -1.0) * std::real(W * Ycr);
+                    }
+                }
+            }
+        }
+    }
+
+    // Affine-projection multiplier mu_a = (b_a - Q_a)/M_aa (exact feasibility in
+    // the density space: one projection closes Tr(W_a Y) to the target).
+    std::vector<double> mu(nat, 0.0);
+    for (int iat = 0; iat < nat; ++iat)
+    {
+        if (clist[iat] && Maa[iat] > 1e-30)
+        {
+            mu[iat] = (this->target_mag_[iat].z - Qz[iat]) / Maa[iat];
+        }
+    }
+
+    // Apply Y <- Y + sum_a mu_a (sigma_z (x) P_a): weight the same-parity spinor
+    // blocks by sign(r) and leave cross-spin blocks untouched (sigma_z diagonal).
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        std::complex<double>* Y = this->dm_->get_DMK_pointer(ik);
+        for (int iat = 0; iat < nat; ++iat)
+        {
+            if (!clist[iat] || mu[iat] == 0.0)
+            {
+                continue;
+            }
+            const auto* pre = op->get_pre_hr(iat);
+            const int nb = pre->get_nbasis();
+            if (nb != nrow)
+            {
+                continue;
+            }
+            std::vector<std::complex<double>> Pk(
+                static_cast<size_t>(nb) * nb, 0.0);
+            folding_HR(*pre, Pk.data(), this->kv_.kvec_d[ik], nb, 1);
+            for (int r = 0; r < nb; ++r)
+            {
+                for (int c = 0; c < nb; ++c)
+                {
+                    const bool rUP = (r % 2 == 0);
+                    const bool cUP = (c % 2 == 0);
+                    // Branch: only the diagonal sigma_z spin blocks contribute.
+                    if (rUP == cUP)
+                    {
+                        Y[static_cast<size_t>(r) + static_cast<size_t>(c) * ld]
+                            += mu[iat] * (rUP ? 1.0 : -1.0)
+                               * Pk[static_cast<size_t>(r) + static_cast<size_t>(c) * nb];
+                    }
+                }
+            }
+        }
+    }
+    // Fold the projected DMK back to the real-space DMR.
+    this->dm_->cal_DMR();
+}
+
 #endif // __LCAO

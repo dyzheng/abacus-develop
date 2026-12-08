@@ -8676,3 +8676,15 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 已验证可复用件：X 步广义本征（S6.119）、旋量 W_a/矩表示（S6.120）、Y 步 Q/M/μ（S6.121）。
 - 文件：`dassp_loop.cpp`、本日志、`2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §9。
 - 下一步（S3e）：esolver 侧接密度更新（DASSP Y 替代混合）+ H(Y) 重建 + 单环收敛，np=1 对照 BFGS。
+
+## 2026-12-08 (S6.122): DASSP S3e 首版密度 Y 步单环——负结果（gated）
+
+- 实现 `run_dassp_density_step()`（solve 后对 DMK 做 σ_z 加权精确可行仿射投影，写回+dm2rho）；
+  esolver solve 后调用，`ABA_DASSP_REAL=1` 启用。
+- 负结果：`dassp_fe2_s4` 实验步 `ETOT=-6777.8203`（legacy -6777.7010），|M|≈2.22（目标 2.0），
+  与 Broyden 混合竞争、未收敛。澄清 legacy `27_Z` 也打印 NOT CONVERGED（既有怪癖）。
+- 处置：实验步 gated；默认 dassp 仍稳定 BFGS 回退（ETOT -6777.7013，无回归）。
+- 分析：单次投影未生效需 (a) 绕过 Broyden 混合、(b) Y-迭代带 BB η、(c) DM/psi/能量一致。
+- 文件：`dassp_loop.cpp`（+`run_dassp_density_step`）、`spin_constrain.h`、`template_helpers.cpp`、
+  `esolver_ks_lcao.cpp`、本文档 §10、本日志。
+- 下一步（S3e'）：iter_init 绕过混合 + Y-迭代（η），对照 BFGS。

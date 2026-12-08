@@ -152,3 +152,23 @@ grep -i "falling back" OUT.*/warning.log
   （用 DASSP 的 Y 更新替代 Broyden 混合），这是剩余的 SCF 级集成（见重构设计 §3.1/§3.3）。
 - 构建仅重编 `dassp_loop.cpp`+relink EXIT=0；回退 BFGS 不变。
 - 已具备、可复用的验证件：广义本征 X 步（§7）、旋量 W_a/矩表示（§8）、Y 步 Q/M/μ（本节）。
+
+---
+
+## 10. S3e（2026-12-08）：密度 Y 步单环首版——负结果（已 gated）
+
+- 实现 `run_dassp_density_step()`（complex<double>）：solve 后对 DMK 做 DASSP 精确可行
+  仿射投影（`Y += Σ_a μ_a (σ_z⊗P_a)`，`μ_a=(b−Q)/M_aa`，交错自旋子布局），写回 DMK、
+  `cal_DMR`、`dm2rho`；`esolver_ks_lcao` 在 solve 后调用（`ABA_DASSP_REAL=1` 才启用）。
+- **负结果**：`ABA_DASSP_REAL=1` 跑 `dassp_fe2_s4`：`FINAL_ETOT=-6777.8203 eV`（legacy
+  `-6777.7010`，差 ~0.12 eV）；绝对磁矩 4.44（每原子 |M|≈2.22，目标 2.0）→ **未命中目标**，
+  且与仍激活的 Broyden 混合相互竞争、`!!SCF IS NOT CONVERGED!!`。
+- 澄清：legacy `27_Z` bfgs 本身也打印 `!!SCF IS NOT CONVERGED!!`（DeltaSpin/autotest 既有的
+  外层 drho 标记怪癖，与本次改动无关）；但实验步的 ETOT/磁矩明显偏离，说明投影尚未正确收敛。
+- 处置：实验步 gated 在 `ABA_DASSP_REAL`；默认 `sc_lambda_strategy=dassp` 仍走**稳定 BFGS
+  回退**（`ETOT=-6777.7013`，与 legacy 一致，无回归）。
+- 分析：单次精确可行投影每步把 Q 拉回 b，但下一 solve 从 H(ρ(投影)) 重建密度又偏离；需
+  (a) dassp 下**绕过** `chgmixing_ks_lcao` 的 Broyden 混合，(b) 投影用欠松弛/在 Y 坐标系迭代
+  (BB η)，(c) 保证 DMK/psi/能量一致。属收敛调参，需多轮 build/run。
+- 下一步（S3e'）：`iter_init` 中 dassp 绕过 Broyden；Y 步改为带 η 的 Y-迭代（非单次投影）；
+  与 BFGS 比较每原子 M 轨迹与 ETOT。
