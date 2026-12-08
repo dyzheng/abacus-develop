@@ -299,6 +299,22 @@ public:
 		  bool rerun = true);
 
   /**
+   * @brief DASSP SCF-level single-loop entry (skeleton, multi-session refactor).
+   *
+   * @details Placeholder for the density-matrix DASSP single loop that will
+   * replace the nested BFGS lambda loop (see
+   * docs/superpowers/specs/2026-12-08-dassp-scf-single-loop-refactor-design.md).
+   * In this build the full single loop is NOT yet implemented: the
+   * std::complex<double> specialization emits an explicit warning and falls
+   * back to run_lambda_loop(), and the double stub is a no-op. A "dassp" input
+   * therefore never silently changes the physics (it either runs BFGS with a
+   * printed notice, or is a no-op on the collinear double path).
+   *
+   * @param outer_step Current SCF outer iteration number
+   */
+  void run_dassp_loop(int outer_step);
+
+  /**
    * @brief Alternative mode: sweep lambda values linearly for energy landscape mapping.
    *
    * @details Used for debugging or plotting E(lambda) curves. Scans from

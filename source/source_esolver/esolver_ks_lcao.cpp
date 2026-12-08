@@ -815,7 +815,24 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
     {
         spinconstrain::SpinConstrain<TK>& sc = spinconstrain::SpinConstrain<TK>::getScInstance();
 
-        if (PARAM.inp.sc_lambda_strategy == "linear_scan")
+        if (PARAM.inp.sc_lambda_strategy == "dassp")
+        {
+            // Branch: DASSP SCF-level single loop (experimental skeleton). It
+            // replaces the nested BFGS lambda loop; the skeleton currently
+            // falls back to BFGS with a printed notice. iter==1 is skipped
+            // because initial wavefunctions are not available to read moments.
+            if (iter > 1)
+            {
+                sc.set_drho(this->drho);
+                sc.run_dassp_loop(iter - 1);
+                if (!sc.mag_converged())
+                {
+                    sc.set_mag_converged(true);
+                }
+                skip_solve = true;
+            }
+        }
+        else if (PARAM.inp.sc_lambda_strategy == "linear_scan")
         {
             sc.set_drho(this->drho);
             sc.run_lambda_linear_scan(iter - 1);

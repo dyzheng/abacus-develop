@@ -50,6 +50,15 @@ void spinconstrain::SpinConstrain<double>::run_lambda_loop(int outer_step,
 {
 }
 
+/// @brief run_dassp_loop stub (TK=double): no-op
+// Branch: the collinear double specialization is a linker-only stub (all real
+// computation runs through the complex<double> specialization); the DASSP
+// skeleton therefore does nothing here.
+template <>
+void spinconstrain::SpinConstrain<double>::run_dassp_loop(int outer_step)
+{
+}
+
 /// @brief check_rms_stop stub (TK=double): always return false (continue)
 template <>
 bool spinconstrain::SpinConstrain<double>::check_rms_stop(int outer_step,

@@ -225,17 +225,76 @@ When false (default), both the direction and magnitude of the magnetic moment ar
         item.type = "String";
         item.description = R"(Lambda update strategy for spin-constrained DFT:
 * bfgs: BFGS quasi-Newton method
-* linear_scan: linear sweep of lambda for testing magnetic moment response)";
+* linear_scan: linear sweep of lambda for testing magnetic moment response
+* dassp: density-matrix DASSP single loop (experimental skeleton; currently
+  falls back to BFGS with a printed notice -- see module_deltaspin/dassp_loop.cpp)";
         item.default_value = "bfgs";
         item.unit = "";
         item.availability = "sc_mag_switch is true";
         read_sync_string(input.sc_lambda_strategy);
         item.check_value = [](const Input_Item& item, const Parameter& para) {
-            if (para.input.sc_lambda_strategy != "bfgs" && para.input.sc_lambda_strategy != "linear_scan")
+            // Branch: accept the three known strategies; anything else is a
+            // loud input error (never silently fall through to bfgs).
+            if (para.input.sc_lambda_strategy != "bfgs"
+                && para.input.sc_lambda_strategy != "linear_scan"
+                && para.input.sc_lambda_strategy != "dassp")
             {
-                ModuleBase::WARNING_QUIT("ReadInput", "sc_lambda_strategy must be bfgs or linear_scan");
+                ModuleBase::WARNING_QUIT("ReadInput", "sc_lambda_strategy must be bfgs, linear_scan or dassp");
             }
         };
+        this->add_item(item);
+    }
+    // Branch: DASSP-only parameters (ignored unless sc_lambda_strategy=dassp).
+    {
+        Input_Item item("dassp_beta");
+        item.annotation = "ADMM penalty parameter beta for the DASSP single loop";
+        item.category = "Spin-Constrained DFT";
+        item.type = "Real";
+        item.description = "ADMM penalty parameter beta for the DASSP single loop "
+                           "(sc_lambda_strategy=dassp). Ignored otherwise.";
+        item.default_value = "20.0";
+        item.unit = "";
+        item.availability = "sc_lambda_strategy is dassp";
+        read_sync_double(input.dassp_beta);
+        this->add_item(item);
+    }
+    {
+        Input_Item item("dassp_delta");
+        item.annotation = "ADMM damping delta for the DASSP single loop";
+        item.category = "Spin-Constrained DFT";
+        item.type = "Real";
+        item.description = "ADMM damping delta for the DASSP single loop "
+                           "(sc_lambda_strategy=dassp). Ignored otherwise.";
+        item.default_value = "1e-10";
+        item.unit = "";
+        item.availability = "sc_lambda_strategy is dassp";
+        read_sync_double(input.dassp_delta);
+        this->add_item(item);
+    }
+    {
+        Input_Item item("dassp_tau");
+        item.annotation = "ADMM dual step tau for the DASSP single loop";
+        item.category = "Spin-Constrained DFT";
+        item.type = "Real";
+        item.description = "ADMM dual step tau for the DASSP single loop "
+                           "(sc_lambda_strategy=dassp). Ignored otherwise.";
+        item.default_value = "0.2";
+        item.unit = "";
+        item.availability = "sc_lambda_strategy is dassp";
+        read_sync_double(input.dassp_tau);
+        this->add_item(item);
+    }
+    {
+        Input_Item item("dassp_max_iter");
+        item.annotation = "max DASSP outer iterations per SCF run";
+        item.category = "Spin-Constrained DFT";
+        item.type = "Integer";
+        item.description = "Maximum number of DASSP outer iterations per SCF run "
+                           "(sc_lambda_strategy=dassp). Ignored otherwise.";
+        item.default_value = "100";
+        item.unit = "";
+        item.availability = "sc_lambda_strategy is dassp";
+        read_sync_int(input.dassp_max_iter);
         this->add_item(item);
     }
     {

@@ -604,6 +604,13 @@ struct Input_para
     int sc_dir_phase1_steps = 5;    ///< number of Phase 1 iterations in direction_only two-phase strategy for collinear (nspin=2)
     double sc_drop_thr = 1e-3;      ///< threshold for lambda-loop threshold cutoff in spin-constrained DFT
     std::string sc_lambda_strategy = "bfgs";  ///< lambda update strategy: bfgs or linear_scan
+    // DASSP SCF-level single-loop parameters (skeleton, multi-session refactor).
+    // Only read when sc_lambda_strategy=dassp; the loop currently falls back to
+    // BFGS with an explicit notice (see module_deltaspin/dassp_loop.cpp).
+    double dassp_beta = 20.0;       ///< ADMM penalty parameter beta
+    double dassp_delta = 1e-10;     ///< ADMM damping delta
+    double dassp_tau = 0.2;         ///< ADMM dual step tau
+    int dassp_max_iter = 100;       ///< max DASSP outer iterations per SCF run
     bool sc_direction_only = false; ///< only optimize the direction of magnetization
     // linear_scan parameters
     double sc_scan_lambda_start = 0.0;  ///< start value for lambda scan (eV/uB)

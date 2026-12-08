@@ -8562,3 +8562,50 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 已知：逐原子 `D_A` 原点相关（大数相消），只有总和物理；v1 不含自旋/周期/Berry。
 - 文件：`tools/mbis_polarization.py`、`tools/test_mbis_polarization.py`、
   设计/测试文档、本日志。
+
+## 2026-12-08 (S6.115): DASSP 求解器替代——自包含核心 + SCF 级重构骨架（第 1 轮）
+
+- 承接 S6.98–S6.114（此前 DASSP 仅诊断/投影核心）。本轮把 M3a/M3b 的核心扩展为
+  **可作为求解器的 ADMM 引擎**，并落地 SCF 级重构的骨架。
+- **核心（Tasks 1–6，已验证）**：新增 header-only、纯 STL 的
+  `source/source_lcao/module_deltaspin/dassp_solver.h`（`herm_trace`、复 Hermitian
+  `herm_eigh`、`DasspProblem`、`DasspParams`、`DasspDiagnostics`、`DasspSolver::run`
+  三步 ADMM + 秩揭示投影 `mbis_alm::solve_gram_symmetric` + clipped BB + Λ 对偶）与
+  `dassp_model_problem.h`；`tools/dassp_solver_test.cpp`（7 组全 PASS），runner
+  `tools/run_dassp_solver_test.sh`。**X 步取最大-p**（对齐原型 `aV[:, n-p:]`）。
+  独立 reviewer APPROVE；与 `tools/mbis_dassp_explore.py` 逐值一致
+  （`‖Y_cpp−Y_proto‖_F=5.6e-6`，同一不动点）。纠错：计划初稿误写"最低-p"，已修正。
+- **可行性结论**：真正密度矩阵、电荷自洽的单环 DASSP 必须进 **esolver SCF 主循环**
+  （任意 AO 广义本征 `A=Y+(1-δ)/βΛ`、DMR 写回、`H(Y)` 重建、多 k/MPI），非 λ 内层。
+  详见 `2026-12-08-dassp-scf-single-loop-refactor-design.md`。
+- **SCF 级重构骨架（默认关、可编译）**：`sc_lambda_strategy=dassp` + `dassp_beta/delta/
+  tau/max_iter`（`input_parameter.h`、`read_input_item_other.cpp`）；`SpinConstrain::
+  run_dassp_loop` 声明（`spin_constrain.h`）；`dassp_loop.cpp`（complex<double>：显式
+  告警 + 回退 BFGS）、`template_helpers.cpp`（double no-op）；`esolver_ks_lcao.cpp`
+  分派；`CMakeLists.txt`。`-fsyntax-only` 5 TU 全 OK；`deltaspin` 目标 **EXIT=0**。
+- 未做全量链接/e2e（按约定"本轮不追求全通"）；`dassp` 默认关，legacy 未改动。
+- 设计/文档：`2026-12-08-dassp-single-loop-lcao-deltaspin-design.md`、
+  `2026-12-08-dassp-scf-single-loop-refactor-design.md`、
+  `2026-12-08-dassp-round1-core-and-skeleton.md`、
+  `docs/superpowers/plans/2026-12-08-dassp-single-loop-lcao-deltaspin.md`、本日志。
+- 文件清单：新增 `source/source_lcao/module_deltaspin/{dassp_solver.h,
+  dassp_model_problem.h,dassp_loop.cpp}`、`tools/{dassp_solver_test.cpp,
+  run_dassp_solver_test.sh}`；修改 `spin_constrain.h`、`template_helpers.cpp`、
+  `input_parameter.h`、`read_input_item_other.cpp`、`esolver_ks_lcao.cpp`、
+  `module_deltaspin/CMakeLists.txt`。
+- 下一步（S2）：`DasspLcaoProblem` 只读（W_a 折叠 / Y 读取 / `M_ab=Σ_k Re Tr(PI_a PI_b)` /
+  `xstep` via `diag_hegvd`，np=1 gamma 子用例）→ Y 步 + H(Y) 重建 → 非共线
+  `27_LCAO_DS_S4_Z` 对照 BFGS → 多 k/MPI + 全量构建 + e2e。
+
+## 2026-12-08 (S6.116): DASSP S2 增量——广义 Hermitian 本征 + 占据投影 helper
+
+- `dassp_solver.h` 新增 `herm_eigh_generalized(A,S,ev,X)`（Cholesky 归约，S-正交归一）与
+  `occupied_projector(A,S,p,X,P,gap,weights)`（中心化最大-p/gap/投影，LCAO X 步复用）；
+  `ModelProblem::xstep` 改走 `occupied_projector(...,S=I)`。
+- 修复：`cholesky_lower` 原无条件对角正则会给 `S=I` 引入 ~1e-12 偏置；改为仅在枢轴
+  `d<=floor` 时加正则，`S=I` 恢复精确。
+- 测试：`tools/dassp_solver_test.cpp` 新增两组（generalized eigh、metric-S projector），
+  合计 **24 断言全 PASS**、`-Wall -Wextra` 干净。
+- 未改 ABACUS 源码/构建（`dassp_solver.h` 仍为 header-only 单测核心）；骨架不变。
+- 下一步：S2b 接 `DasspLcaoProblem`（读 `dm_`/`pre_hr`/`pelec`，X 步 `occupied_projector`
+  + `diag_hegvd`，`M_ab=Σ_k Re Tr(PI_a PI_b)`），需全量构建/运行窗口。

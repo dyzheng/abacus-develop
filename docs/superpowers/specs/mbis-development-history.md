@@ -15,6 +15,14 @@
 > `-m3b-loop-diagnostics`、`-m4-e2e-diagnostic`、`-m4full-e2e`、`-m5-input-and-audit`）。
 > 生产开关：`constraint_dassp_diag`（默认关）/`constraint_dassp_rcond`；
 > 结论：真实 MBIS `condM≈1–3`、`dropRes≈0`，诊断零扰动；小能隙保证需密度层单环驱动（未落地）。
+>
+> **DASSP 求解器替代（S6.115，2026-12-08）**：自包含 ADMM 核心 + SCF 级重构骨架。
+> 设计 `2026-12-08-dassp-single-loop-lcao-deltaspin-design.md`、
+> 重构设计 `2026-12-08-dassp-scf-single-loop-refactor-design.md`、计划
+> `docs/superpowers/plans/2026-12-08-dassp-single-loop-lcao-deltaspin.md`、
+> 本轮记录 `2026-12-08-dassp-round1-core-and-skeleton.md`。核心 `dassp_solver.h`
+> 经 `tools/dassp_solver_test.cpp` 7 组全 PASS 并与原型逐值对齐；LCAO 单环需 SCF 级重构，
+> 本轮仅骨架（`sc_lambda_strategy=dassp` 默认关、告警回退 BFGS）。
 
 
 ## 2026-11-18 固定 μ / 带电约束验证（补充）
