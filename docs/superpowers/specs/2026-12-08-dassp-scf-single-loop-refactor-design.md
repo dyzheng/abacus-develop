@@ -141,3 +141,26 @@ void run_dassp_loop(int outer_step);
    double 特化：no-op）、`esolver_ks_lcao.cpp`（分派）、`CMakeLists.txt`（编译单元）。
 3. `-fsyntax-only` 校验受影响 TU（`spin_constrain.cpp`、`esolver_ks_lcao.cpp`、`read_input_item_other.cpp`、`dassp_loop.cpp`）。
 4. 本轮开发文档（AGENTS.md）+ `deltap-development-log.md` + 历史索引更新。
+
+---
+
+## 8. S3e 集成落点（2026-12-08 调查确认，供实现）
+
+LCAO SCF 真实数据流（`esolver_ks_lcao.cpp`）：
+- `iter_init()` → `chgmixing_ks_lcao(iter, p_chgmix, ...)`（`:675`）= 每步开始对 rho/DMR 做
+  Broyden 混合 —— **这就是要被 DASSP Y 更新替换的"密度更新"步**。
+- `hamilt2rho_single()`：solve → `cal_DM_psi`→DMK → `cal_DMR()`（`:239`）→
+  `LCAO_domain::dm2rho(...)`（`:1035`）→ `this->chr.rho` → 下步建 H。
+
+忠实单环（`sc_lambda_strategy=dassp`）应：
+1. **不跳过 solve**（X 步 = 这次对角化），得到 psi/DMK。
+2. 用 **DASSP Y 步替换 Broyden 混合**：`Y←DMK`；`P`=占据投影（由 psi）；`G=H(Y)+...`；
+   仿射投影（σ_z 加权、Gram，已验证）；`Y -= η Ghat`；写回 DMK；`cal_DMR`；`dm2rho`。
+3. 下步直接用 `rho(Y)` 建 `H`（即电荷自洽被 Y 步吸收）。
+
+需要新增：`SpinConstrain::run_dassp_density_step()`（per-k X/Y/affine/Λ，交错自旋子布局，
+已解码）+ 在 `iter_init` 中 `dassp` 分支绕过 `chgmixing_ks_lcao`、改调该步（或先混合再投影）。
+风险：β/η 调参、H(Y) 重建时序、DM 写回与 `dm2rho` 一致性——需多轮 build/run 收敛对照。
+
+已验证可复用件（S6.119–S6.121）：广义本征 X 步、旋量 W_a/矩表示（交错、σ_z，0.6%）、
+Y 步 Q/M/μ。剩余工作集中在上述 `iter_init`/`hamilt2rho_single` 的密度更新替换。
