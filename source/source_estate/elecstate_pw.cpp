@@ -262,6 +262,58 @@ void ElecStatePW<T, Device>::rhoBandK(const psi::Psi<T, Device>& psi)
                                   this->wfcr,
                                   this->wfcr_another_spin);
             }
+
+            // Kinetic energy density for noncollinear meta-GGA. The spinor
+            // gradients are mapped onto the 4 tau channels with the same
+            // (total, mx, my, mz) convention used for rho, i.e.
+            //   tau[0] = sum_s |grad psi_s|^2,
+            //   tau[1..3] = the Pauli components of grad psi_s (x) grad psi_s^dagger.
+            // This mirrors the rho DOMAG kernel with the wavefunction replaced
+            // by its real-space gradient, so the 1/2 factor expected by libxc
+            // is applied later (kin_r/2) exactly as in the nspin=1/2 path.
+            if (w1 != 0.0 && XC_Functional::get_func_type() == 3)
+            {
+                const int npwk = this->basis->npwk[ik];
+                for (int j = 0; j < 3; j++)
+                {
+                    setmem_complex_op()(this->wfcr, 0, this->charge->nrxx);
+                    setmem_complex_op()(this->wfcr_another_spin, 0, this->charge->nrxx);
+
+                    meta_op()(this->ctx,
+                              ik,
+                              j,
+                              npwk,
+                              this->basis->npwk_max,
+                              static_cast<Real>(ucell->tpiba),
+                              this->basis->template get_gcar_data<Real>(),
+                              this->basis->template get_kvec_c_data<Real>(),
+                              &psi(ibnd, 0),
+                              this->wfcr);
+                    this->basis->recip_to_real(this->ctx, this->wfcr, this->wfcr, ik);
+
+                    meta_op()(this->ctx,
+                              ik,
+                              j,
+                              npwk,
+                              this->basis->npwk_max,
+                              static_cast<Real>(ucell->tpiba),
+                              this->basis->template get_gcar_data<Real>(),
+                              this->basis->template get_kvec_c_data<Real>(),
+                              &psi(ibnd, npwx),
+                              this->wfcr_another_spin);
+                    this->basis->recip_to_real(
+                        this->ctx, this->wfcr_another_spin, this->wfcr_another_spin, ik);
+
+                    elecstate_pw_op()(this->ctx,
+                                      PARAM.globalv.domag,
+                                      PARAM.globalv.domag_z,
+                                      this->charge->nrxx,
+                                      w1,
+                                      this->kin_r,
+                                      this->wfcr,
+                                      this->wfcr_another_spin);
+                }
+            }
         }
     }
     else
