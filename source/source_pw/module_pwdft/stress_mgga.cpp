@@ -7,6 +7,9 @@
 #include <ATen/core/tensor.h>
 #include <ATen/core/tensor_types.h>
 
+#include <complex>
+#include <vector>
+
 // calculate the Pulay term of mGGA stress correction in PW
 template <typename FPTYPE, typename Device>
 void Stress_Func<FPTYPE, Device>::stress_mgga(const UnitCell& ucell,
@@ -18,19 +21,133 @@ void Stress_Func<FPTYPE, Device>::stress_mgga(const UnitCell& ucell,
                                               ModulePW::PW_Basis_K* wfc_basis,
                                               const psi::Psi<std::complex<FPTYPE>, Device>* psi_in)
 {
-    if (PARAM.inp.nspin == 4)
-    {
-        ModuleBase::WARNING_QUIT("stress_mgga", "noncollinear stress + mGGA not implemented");
-    }
-
     ModuleBase::timer::start("Stress", "stress_mgga");
 
     int current_spin = 0;
     const int nrxx = wfc_basis->nrxx;
+    double sigma_mgga[3][3];
+
+    //--------------------------------------------------------------
+    // Noncollinear mGGA: contract the four vofk channels (trace + Pauli)
+    // with the four channels of the kinetic density and of the gradient
+    // tensor built from the two spinor components.
+    //--------------------------------------------------------------
+    if (PARAM.inp.nspin == 4)
+    {
+        constexpr int nchannel = 4;
+        const int npwx = wfc_basis->npwk_max;
+        int ipol2xy_local[3][3] = {{0, 1, 3}, {1, 2, 4}, {3, 4, 5}};
+
+        using ct_Device = typename ct::PsiToContainer<Device>::type;
+        auto grad_up = ct::Tensor(ct::DataTypeToEnum<std::complex<FPTYPE>>::value,
+                                  ct::DeviceTypeToEnum<ct_Device>::value,
+                                  {nrxx * 3});
+        auto grad_dn = ct::Tensor(ct::DataTypeToEnum<std::complex<FPTYPE>>::value,
+                                  ct::DeviceTypeToEnum<ct_Device>::value,
+                                  {nrxx * 3});
+        auto crosstaus_dev = ct::Tensor(ct::DataTypeToEnum<FPTYPE>::value,
+                                        ct::DeviceTypeToEnum<ct_Device>::value,
+                                        {nchannel * 6 * nrxx});
+        crosstaus_dev.zero();
+
+        auto stress_mgga_nspin4_solver
+            = hamilt::cal_stress_mgga_nspin4_op<std::complex<FPTYPE>, Device>();
+        for (int ik = 0; ik < p_kv->get_nks(); ik++)
+        {
+            const_cast<psi::Psi<std::complex<FPTYPE>, Device>*>(psi_in)->ensure_k_on_gpu(ik);
+            for (int ibnd = 0; ibnd < PARAM.inp.nbands; ibnd++)
+            {
+                const FPTYPE w1 = wg(ik, ibnd) / ucell.omega;
+                const std::complex<FPTYPE>* psi_up = &psi_in[0](ik, ibnd, 0);
+                const std::complex<FPTYPE>* psi_dn = psi_up + npwx;
+
+                XC_Functional::grad_wfc<std::complex<FPTYPE>, Device>(
+                    ik, static_cast<FPTYPE>(ucell.tpiba), wfc_basis, psi_up, grad_up.data<std::complex<FPTYPE>>());
+                XC_Functional::grad_wfc<std::complex<FPTYPE>, Device>(
+                    ik, static_cast<FPTYPE>(ucell.tpiba), wfc_basis, psi_dn, grad_dn.data<std::complex<FPTYPE>>());
+
+                stress_mgga_nspin4_solver(nrxx,
+                                          w1,
+                                          grad_up.data<std::complex<FPTYPE>>(),
+                                          grad_dn.data<std::complex<FPTYPE>>(),
+                                          crosstaus_dev.data<FPTYPE>());
+            }
+        }
+
+        auto crosstaus_host = crosstaus_dev.to_device<ct::DEVICE_CPU>();
+        const FPTYPE* cdata = crosstaus_host.data<FPTYPE>();
+        std::vector<FPTYPE> crosstaus(cdata, cdata + nchannel * 6 * nrxx);
+
+#ifdef __MPI
+        std::vector<double> reduce_buf(nrxx);
+        for (int ch = 0; ch < nchannel; ++ch)
+        {
+            for (int ipol = 0; ipol < 6; ++ipol)
+            {
+                FPTYPE* ptr = crosstaus.data() + ch * 6 * nrxx + ipol * nrxx;
+                for (int ir = 0; ir < nrxx; ++ir)
+                {
+                    reduce_buf[ir] = static_cast<double>(ptr[ir]);
+                }
+                chr->reduce_diff_pools(reduce_buf.data());
+                for (int ir = 0; ir < nrxx; ++ir)
+                {
+                    ptr[ir] = static_cast<FPTYPE>(reduce_buf[ir]);
+                }
+            }
+        }
+#endif
+
+        for (int ix = 0; ix < 3; ix++)
+        {
+            for (int iy = 0; iy < 3; iy++)
+            {
+                sigma_mgga[ix][iy] = 0.0;
+            }
+        }
+
+        for (int ch = 0; ch < nchannel; ++ch)
+        {
+            for (int ix = 0; ix < 3; ++ix)
+            {
+                for (int iy = 0; iy < 3; ++iy)
+                {
+                    const FPTYPE delta = (ix == iy) ? FPTYPE(1.0) : FPTYPE(0.0);
+                    const int ipol = ipol2xy_local[ix][iy];
+                    for (int ir = 0; ir < nrxx; ir++)
+                    {
+                        sigma_mgga[ix][iy]
+                            += v_ofk(ch, ir)
+                               * (chr->kin_r[ch][ir] * delta
+                                  + crosstaus[ch * 6 * nrxx + ipol * nrxx + ir]);
+                    }
+                }
+            }
+        }
+
+#ifdef __MPI
+        for (int l = 0; l < 3; l++)
+        {
+            for (int m = 0; m < 3; m++)
+            {
+                Parallel_Reduce::reduce_pool(sigma_mgga[l][m]);
+            }
+        }
+#endif
+        for (int i = 0; i < 3; i++)
+        {
+            for (int j = 0; j < 3; j++)
+            {
+                sigma(i, j) += sigma_mgga[i][j] / wfc_basis->nxyz;
+            }
+        }
+        ModuleBase::timer::end("Stress", "stress_mgga");
+        return;
+    }
+
 
     std::complex<FPTYPE>* psi;
     int ipol2xy[3][3] = {{0, 1, 3}, {1, 2, 4}, {3, 4, 5}};
-    double sigma_mgga[3][3];
 
     using ct_Device = typename ct::PsiToContainer<Device>::type;
 

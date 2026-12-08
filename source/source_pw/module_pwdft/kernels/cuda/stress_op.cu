@@ -52,6 +52,38 @@ __global__ void cal_stress_mgga(
     }
 }
 
+template <typename T>
+__global__ void cal_stress_mgga_nspin4(
+    const int nrxx,
+    const T w1,
+    const thrust::complex<T> * grad_up,
+    const thrust::complex<T> * grad_down,
+    T * crosstaus)
+{
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= nrxx) { return; }
+    const T two_w = 2.0 * w1;
+    int ipol = 0;
+    for (int ix = 0; ix < 3; ix++) {
+        for (int iy = 0; iy < ix + 1; iy++) {
+            const thrust::complex<T> gux = grad_up[ix * nrxx + idx];
+            const thrust::complex<T> guy = grad_up[iy * nrxx + idx];
+            const thrust::complex<T> gdx = grad_down[ix * nrxx + idx];
+            const thrust::complex<T> gdy = grad_down[iy * nrxx + idx];
+            const T uu = (thrust::conj(gux) * guy).real();
+            const T dd = (thrust::conj(gdx) * gdy).real();
+            const thrust::complex<T> mix =
+                T(0.5) * (thrust::conj(gux) * gdy + thrust::conj(guy) * gdx);
+            T* base = crosstaus + ipol * nrxx + idx;
+            base[0 * 6 * nrxx] += two_w * (uu + dd);
+            base[1 * 6 * nrxx] += two_w * 2.0 * mix.real();
+            base[2 * 6 * nrxx] += two_w * 2.0 * mix.imag();
+            base[3 * 6 * nrxx] += two_w * (uu - dd);
+            ipol += 1;
+        }
+    }
+}
+
 template <typename FPTYPE>
 __global__ void cal_dbecp_noevc_nl(
         const int ipol,
@@ -450,6 +482,22 @@ void cal_stress_mgga_op<T, Device>::operator()(
     const int block = (nrxx + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK;
     cal_stress_mgga<Real><<<block, THREADS_PER_BLOCK>>>(
         spin, nrxx, w1, gradwfc_, crosstaus);
+
+    CHECK_CUDA_SYNC();
+}
+template <typename T, typename Device>
+void cal_stress_mgga_nspin4_op<T, Device>::operator()(
+    const int& nrxx,
+    const Real& w1,
+    const T * grad_up,
+    const T * grad_down,
+    Real * crosstaus)
+{
+    auto grad_up_ = reinterpret_cast<const thrust::complex<Real>*>(grad_up);
+    auto grad_down_ = reinterpret_cast<const thrust::complex<Real>*>(grad_down);
+    const int block = (nrxx + THREADS_PER_BLOCK - 1) / THREADS_PER_BLOCK;
+    cal_stress_mgga_nspin4<Real><<<block, THREADS_PER_BLOCK>>>(
+        nrxx, w1, grad_up_, grad_down_, crosstaus);
 
     CHECK_CUDA_SYNC();
 }
@@ -1178,6 +1226,8 @@ template struct synchronize_ptrs<base_device::DEVICE_GPU>;
 
 template struct cal_stress_mgga_op<std::complex<float>, base_device::DEVICE_GPU>;
 template struct cal_stress_mgga_op<std::complex<double>, base_device::DEVICE_GPU>;
+template struct cal_stress_mgga_nspin4_op<std::complex<float>,  base_device::DEVICE_GPU>;
+template struct cal_stress_mgga_nspin4_op<std::complex<double>,  base_device::DEVICE_GPU>;
 
 template struct cal_dbecp_noevc_nl_op<float, base_device::DEVICE_GPU>;
 template struct cal_dbecp_noevc_nl_op<double, base_device::DEVICE_GPU>;

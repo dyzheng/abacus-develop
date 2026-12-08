@@ -63,6 +63,27 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
     {
         ModuleBase::WARNING_QUIT("Charge_Mixing", "You'd better set mixing_beta_mag >= 0.0!");
     }
+    if (PARAM.inp.nspin >= 2 && this->mixing_beta_mag < 0.0)
+    {
+        ModuleBase::WARNING_QUIT("Charge_Mixing", "You'd better set mixing_beta_mag >= 0.0!");
+    }
+    // Noncollinear meta-GGA is much more sensitive to the magnetic mixing than
+    // collinear GGA. The inherited defaults (beta_mag = 4*beta capped at 1.6,
+    // gg0_mag = 0) commonly produce magnetic limit cycles, so surface a clear
+    // recommendation before the SCF starts.
+    if (PARAM.inp.nspin == 4
+        && (XC_Functional::get_func_type() == 3 || XC_Functional::get_func_type() == 5)
+        && (this->mixing_beta_mag > 0.5 || PARAM.inp.mixing_gg0_mag < 0.1))
+    {
+        const std::string warning =
+            "\n WARNING: noncollinear meta-GGA SCF detected.\n"
+            "   Recommended magnetic mixing: mixing_beta_mag ~ 0.1-0.2,\n"
+            "   mixing_gg0_mag ~ 1.0, mixing_ndim >= 16, mixing_tau 1.\n"
+            "   The inherited defaults (mixing_beta_mag ~ 4*beta, gg0_mag = 0)\n"
+            "   often cause magnetic limit cycles.\n";
+        GlobalV::ofs_warning << warning;
+        std::cout << warning;
+    }
 
     if (!(this->mixing_mode == "plain" || this->mixing_mode == "broyden" || this->mixing_mode == "pulay"))
     {

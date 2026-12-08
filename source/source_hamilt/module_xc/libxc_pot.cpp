@@ -7,6 +7,7 @@
 #include "source_io/module_parameter/parameter.h"
 #include "source_base/parallel_reduce.h"
 #include "source_base/timer.h"
+#include "source_base/tool_quit.h"
 #include "source_base/tool_title.h"
 #ifdef __EXX
 #include "source_hamilt/module_xc/exx_info.h"
@@ -16,6 +17,7 @@
 
 #include <vector>
 #include <complex>
+#include <cmath>
 
 void XC_Functional_Libxc::gradcorr_ncgga_sf_libxc(const std::vector<int>& func_id,
                                                   const std::size_t nrxx,
@@ -177,6 +179,279 @@ void XC_Functional_Libxc::gradcorr_ncgga_sf_libxc(const std::vector<int>& func_i
     XC_Functional_Libxc::finish_func(funcs);
 }
 
+// Gradient- and Laplacian-metric stress of the gga_grad=2 noncollinear
+// meta-GGA LCA graph. The tau (kinetic) part of the stress is handled
+// separately by stress_mgga, so only vsigma and vlapl enter here.
+void XC_Functional_Libxc::gradcorr_ncl_meta_lca(const std::vector<int>& func_id,
+                                                const std::size_t nrxx,
+                                                const double tpiba,
+                                                const Charge* const chr,
+                                                const std::map<int, double>* scaling_factor,
+                                                const double hybrid_alpha,
+                                                const double hse_omega,
+                                                std::vector<double>& stress_gga)
+{
+    constexpr int nspin = 2;
+    stress_gga.assign(9, 0.0);
+
+    const bool need_laplacian = XC_Functional::get_need_laplacian();
+    const bool is_hybrid_mgga = (XC_Functional::get_func_type() == 5);
+
+    // Same forward graph as v_xc_meta_nspin4_lca: mapped spin densities,
+    // their gradients/Laplacian and the projected kinetic density.
+    std::vector<ModuleXC::NcggaSpinMapPoint> spin_map(nrxx);
+    std::vector<double> rho(nrxx * nspin);
+    std::vector<double> tau(nrxx * nspin);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 1024)
+#endif
+    for (int ir = 0; ir < static_cast<int>(nrxx); ++ir)
+    {
+        const std::array<double, 3> magnetization
+            = {{chr->rho[1][ir], chr->rho[2][ir], chr->rho[3][ir]}};
+        const ModuleXC::NcggaRadialPoint radial
+            = ModuleXC::make_ncgga_radial_point(magnetization, ModuleXC::ncgga_lca_radial_eta());
+        spin_map[ir] = ModuleXC::make_ncgga_spin_map_point(
+            chr->rho[0][ir] + chr->rho_core[ir], radial);
+        rho[ir * nspin] = spin_map[ir].spin_density[0];
+        rho[ir * nspin + 1] = spin_map[ir].spin_density[1];
+
+        const double tau_trace = chr->kin_r[0][ir];
+        double tau_proj = 0.0;
+        // Use the C2-regularized direction u(m) = grad S_eta(m) (equals m/|m|
+        // above the splice and vanishes smoothly at m=0). Its exact Jacobian
+        // is used in the reverse, making the tau projection variational.
+        for (int i = 0; i < 3; ++i)
+        {
+            tau_proj += radial.gradient[i] * chr->kin_r[i + 1][ir];
+        }
+        if (spin_map[ir].saturated)
+        {
+            // Saturated region: the mapped down density is clipped to zero, so
+            // assign the whole kinetic density to the up channel as well.
+            tau[ir * nspin] = 0.5 * tau_trace;
+            tau[ir * nspin + 1] = 0.0;
+        }
+        else
+        {
+            tau[ir * nspin] = 0.25 * (tau_trace + tau_proj);
+            tau[ir * nspin + 1] = 0.25 * (tau_trace - tau_proj);
+        }
+    }
+
+    std::vector<std::vector<ModuleBase::Vector3<double>>> gdr;
+    std::vector<double> lapl;
+    XC_Functional_Libxc::cal_gdr_and_lapl(nspin, nrxx, rho, tpiba, chr, gdr, lapl, need_laplacian);
+    const std::vector<double> sigma = XC_Functional_Libxc::convert_sigma(gdr);
+
+    // Low-density handling is delegated to Libxc's density threshold below.
+    // The former hard sgn mask was not variational (its derivative was dropped
+    // from the potential), so it is replaced by sgn == 1 everywhere.
+    std::vector<double> sgn(nrxx * nspin, 1.0);
+
+    std::vector<double> aggregate_dsigma(3 * nrxx, 0.0);
+    std::vector<double> aggregate_vlapl(nspin * nrxx, 0.0);
+
+    std::vector<xc_func_type> funcs
+        = XC_Functional_Libxc::init_func(func_id, XC_POLARIZED, hybrid_alpha, hse_omega);
+    for (xc_func_type& func : funcs)
+    {
+        // Let Libxc apply a smooth low-density cutoff consistently to the
+        // energy and its derivatives.
+        xc_func_set_dens_threshold(&func, 1.0e-8);
+        std::vector<double> exc(nrxx);
+        std::vector<double> vrho(nspin * nrxx);
+        std::vector<double> vsigma(3 * nrxx);
+        std::vector<double> vlapl(nspin * nrxx, 0.0);
+
+        constexpr int nr_batch_size = 1024;
+        if (func.info->family == XC_FAMILY_MGGA || func.info->family == XC_FAMILY_HYB_MGGA)
+        {
+            std::vector<double> vtau(nspin * nrxx);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, nr_batch_size)
+#endif
+            for (int ir_start = 0; ir_start < static_cast<int>(nrxx); ir_start += nr_batch_size)
+            {
+                const int ir_end = std::min(ir_start + nr_batch_size, static_cast<int>(nrxx));
+                const int nrxx_thread = ir_end - ir_start;
+                xc_mgga_exc_vxc(&func,
+                                nrxx_thread,
+                                rho.data() + ir_start * nspin,
+                                sigma.data() + ir_start * 3,
+                                lapl.data() + ir_start * nspin,
+                                tau.data() + ir_start * nspin,
+                                exc.data() + ir_start,
+                                vrho.data() + ir_start * nspin,
+                                vsigma.data() + ir_start * 3,
+                                vlapl.data() + ir_start * nspin,
+                                vtau.data() + ir_start * nspin);
+            }
+        }
+        else if (func.info->family == XC_FAMILY_GGA || func.info->family == XC_FAMILY_HYB_GGA)
+        {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, nr_batch_size)
+#endif
+            for (int ir_start = 0; ir_start < static_cast<int>(nrxx); ir_start += nr_batch_size)
+            {
+                const int ir_end = std::min(ir_start + nr_batch_size, static_cast<int>(nrxx));
+                const int nrxx_thread = ir_end - ir_start;
+                xc_gga_exc_vxc(&func,
+                               nrxx_thread,
+                               rho.data() + ir_start * nspin,
+                               sigma.data() + ir_start * 3,
+                               exc.data() + ir_start,
+                               vrho.data() + ir_start * nspin,
+                               vsigma.data() + ir_start * 3);
+            }
+        }
+        else
+        {
+            continue;
+        }
+
+        double factor = 1.0;
+        if (scaling_factor != nullptr)
+        {
+            const std::map<int, double>::const_iterator entry = scaling_factor->find(func.info->number);
+            if (entry != scaling_factor->end())
+            {
+                factor = entry->second;
+            }
+        }
+        if (is_hybrid_mgga && func.info->number == XC_MGGA_X_SCAN)
+        {
+            factor *= (1.0 - hybrid_alpha);
+        }
+
+        for (std::size_t ir = 0; ir < nrxx; ++ir)
+        {
+            const std::size_t sigma_index = 3 * ir;
+            aggregate_dsigma[sigma_index]
+                += factor * vsigma[sigma_index] * sgn[ir * nspin];
+            aggregate_dsigma[sigma_index + 1]
+                += factor * vsigma[sigma_index + 1] * sgn[ir * nspin] * sgn[ir * nspin + 1];
+            aggregate_dsigma[sigma_index + 2]
+                += factor * vsigma[sigma_index + 2] * sgn[ir * nspin + 1];
+            aggregate_vlapl[ir * nspin] += factor * vlapl[ir * nspin] * sgn[ir * nspin];
+            aggregate_vlapl[ir * nspin + 1] += factor * vlapl[ir * nspin + 1] * sgn[ir * nspin + 1];
+        }
+    }
+    XC_Functional_Libxc::finish_func(funcs);
+
+    // Gradient-metric stress: sigma_lm += h_up,l g_up,m + h_down,l g_down,m.
+#ifdef _OPENMP
+#pragma omp parallel
+    {
+        std::vector<double> local_stress(9, 0.0);
+#pragma omp for schedule(static, 512)
+        for (std::size_t ir = 0; ir < nrxx; ++ir)
+        {
+            const std::size_t sigma_index = 3 * ir;
+            const ModuleBase::Vector3<double>& grad_up = gdr[0][ir];
+            const ModuleBase::Vector3<double>& grad_down = gdr[1][ir];
+            const ModuleBase::Vector3<double> h_up
+                = ModuleBase::e2
+                  * (2.0 * aggregate_dsigma[sigma_index] * grad_up
+                     + aggregate_dsigma[sigma_index + 1] * grad_down);
+            const ModuleBase::Vector3<double> h_down
+                = ModuleBase::e2
+                  * (2.0 * aggregate_dsigma[sigma_index + 2] * grad_down
+                     + aggregate_dsigma[sigma_index + 1] * grad_up);
+            const double grad_up_component[3] = {grad_up.x, grad_up.y, grad_up.z};
+            const double grad_down_component[3] = {grad_down.x, grad_down.y, grad_down.z};
+            const double h_up_component[3] = {h_up.x, h_up.y, h_up.z};
+            const double h_down_component[3] = {h_down.x, h_down.y, h_down.z};
+            for (int l = 0; l < 3; ++l)
+            {
+                for (int m = 0; m <= l; ++m)
+                {
+                    local_stress[l * 3 + m]
+                        += h_up_component[l] * grad_up_component[m]
+                           + h_down_component[l] * grad_down_component[m];
+                }
+            }
+        }
+#pragma omp critical(libxc_ncl_meta_stress_reduce)
+        {
+            for (int l = 0; l < 3; ++l)
+            {
+                for (int m = 0; m <= l; ++m)
+                {
+                    stress_gga[l * 3 + m] += local_stress[l * 3 + m];
+                }
+            }
+        }
+    }
+#else
+    for (std::size_t ir = 0; ir < nrxx; ++ir)
+    {
+        const std::size_t sigma_index = 3 * ir;
+        const ModuleBase::Vector3<double>& grad_up = gdr[0][ir];
+        const ModuleBase::Vector3<double>& grad_down = gdr[1][ir];
+        const ModuleBase::Vector3<double> h_up
+            = ModuleBase::e2
+              * (2.0 * aggregate_dsigma[sigma_index] * grad_up
+                 + aggregate_dsigma[sigma_index + 1] * grad_down);
+        const ModuleBase::Vector3<double> h_down
+            = ModuleBase::e2
+              * (2.0 * aggregate_dsigma[sigma_index + 2] * grad_down
+                 + aggregate_dsigma[sigma_index + 1] * grad_up);
+        const double grad_up_component[3] = {grad_up.x, grad_up.y, grad_up.z};
+        const double grad_down_component[3] = {grad_down.x, grad_down.y, grad_down.z};
+        const double h_up_component[3] = {h_up.x, h_up.y, h_up.z};
+        const double h_down_component[3] = {h_down.x, h_down.y, h_down.z};
+        for (int l = 0; l < 3; ++l)
+        {
+            for (int m = 0; m <= l; ++m)
+            {
+                stress_gga[l * 3 + m]
+                    += h_up_component[l] * grad_up_component[m]
+                       + h_down_component[l] * grad_down_component[m];
+            }
+        }
+    }
+#endif
+
+    // Laplacian-metric stress (same spectral form used by the collinear
+    // v_xc_meta stress path), applied to each mapped spin density.
+    if (need_laplacian)
+    {
+        const int ng = chr->rhopw->npw;
+        const double tpiba2 = tpiba * tpiba;
+        std::vector<std::complex<double>> rho_g(chr->rhopw->nmaxgr);
+        std::vector<std::complex<double>> vlapl_g(chr->rhopw->nmaxgr);
+
+        for (int is = 0; is < nspin; ++is)
+        {
+            for (std::size_t ir = 0; ir < nrxx; ++ir)
+            {
+                rho_g[ir] = std::complex<double>(rho[ir * nspin + is], 0.0);
+                vlapl_g[ir] = std::complex<double>(aggregate_vlapl[ir * nspin + is], 0.0);
+            }
+            chr->rhopw->real2recip(rho_g.data(), rho_g.data());
+            chr->rhopw->real2recip(vlapl_g.data(), vlapl_g.data());
+            for (int l = 0; l < 3; ++l)
+            {
+                for (int m = 0; m <= l; ++m)
+                {
+                    double sum = 0.0;
+                    for (int ig = 0; ig < ng; ++ig)
+                    {
+                        const double g_prod = chr->rhopw->gcar[ig][l] * chr->rhopw->gcar[ig][m] * tpiba2;
+                        sum += g_prod
+                               * (rho_g[ig].real() * vlapl_g[ig].real()
+                                  + rho_g[ig].imag() * vlapl_g[ig].imag());
+                    }
+                    stress_gga[l * 3 + m]
+                        -= 2.0 * static_cast<double>(chr->rhopw->nxyz) * ModuleBase::e2 * sum;
+                }
+            }
+        }
+    }
+}
+
 std::tuple<double,double,ModuleBase::matrix> XC_Functional_Libxc::v_xc_libxc(		// Peize Lin update for nspin==4 at 2023.01.14
         const std::vector<int> &func_id,
         const int &nrxx, // number of real-space grid
@@ -234,7 +509,10 @@ std::tuple<double,double,ModuleBase::matrix> XC_Functional_Libxc::v_xc_libxc(		/
     std::vector<double> rho;
     std::vector<double> amag;
     XC_Functional_Libxc::NclSfDiscreteData sf_data;
-    if(1==nspin || 2==PARAM.inp.nspin)
+    // Use the explicit `nspin_in` argument rather than PARAM.inp.nspin so
+    // that unit tests calling this routine directly (with nspin_in=1/2 while
+    // PARAM.inp.nspin keeps its default) take the collinear conversion path.
+    if(nspin_in == 1 || nspin_in == 2)
     {
         rho = XC_Functional_Libxc::convert_rho(nspin, nrxx, chr);
     }
@@ -486,16 +764,29 @@ v_xc_meta_nspin4_lca(
         rho[ir * nspin] = spin_map[ir].spin_density[0];
         rho[ir * nspin + 1] = spin_map[ir].spin_density[1];
 
-        // tau_s = (tau_trace +/- m_hat . tau_vec) / 4, since ABACUS stores
-        // kin_r = sum_s |grad psi_s|^2 and libxc expects tau = |grad psi|^2 / 2.
+        // tau_s = (tau_trace +/- u(m) . tau_vec) / 4, u(m) = grad S_eta(m).
+        // ABACUS stores kin_r = sum_s |grad psi_s|^2; libxc expects tau = |grad psi|^2/2.
         const double tau_trace = chr->kin_r[0][ir];
         double tau_proj = 0.0;
+        // Use the C2-regularized direction u(m) = grad S_eta(m) (equals m/|m|
+        // above the splice and vanishes smoothly at m=0). Its exact Jacobian
+        // is used in the reverse, making the tau projection variational.
         for (int i = 0; i < 3; ++i)
         {
-            tau_proj += radial.direction[i] * chr->kin_r[i + 1][ir];
+            tau_proj += radial.gradient[i] * chr->kin_r[i + 1][ir];
         }
-        tau[ir * nspin] = 0.25 * (tau_trace + tau_proj);
-        tau[ir * nspin + 1] = 0.25 * (tau_trace - tau_proj);
+        if (spin_map[ir].saturated)
+        {
+            // Saturated region: the mapped down density is clipped to zero, so
+            // assign the whole kinetic density to the up channel as well.
+            tau[ir * nspin] = 0.5 * tau_trace;
+            tau[ir * nspin + 1] = 0.0;
+        }
+        else
+        {
+            tau[ir * nspin] = 0.25 * (tau_trace + tau_proj);
+            tau[ir * nspin + 1] = 0.25 * (tau_trace - tau_proj);
+        }
     }
 
     std::vector<std::vector<ModuleBase::Vector3<double>>> gdr;
@@ -508,32 +799,19 @@ v_xc_meta_nspin4_lca(
     std::vector<double> dtau(nrxx * nspin, 0.0);
     std::vector<double> dlapl(nrxx * nspin, 0.0);
 
-    constexpr double rho_th = 1e-8;
-    constexpr double grho_th = 1e-12;
-    constexpr double tau_th = 1e-8;
+    // Low-density handling is delegated to Libxc's density threshold below.
+    // The former hard sgn mask was not variational (its derivative was dropped
+    // from the potential), so it is replaced by sgn == 1 everywhere.
     std::vector<double> sgn(nrxx * nspin, 1.0);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static, 512)
-#endif
-    for (int ir = 0; ir < nrxx; ++ir)
-    {
-        if (rho[ir * nspin] < rho_th || std::sqrt(std::abs(sigma[ir * 3])) < grho_th
-            || std::abs(tau[ir * nspin]) < tau_th)
-        {
-            sgn[ir * nspin] = 0.0;
-        }
-        if (rho[ir * nspin + 1] < rho_th || std::sqrt(std::abs(sigma[ir * 3 + 2])) < grho_th
-            || std::abs(tau[ir * nspin + 1]) < tau_th)
-        {
-            sgn[ir * nspin + 1] = 0.0;
-        }
-    }
 
     std::vector<xc_func_type> funcs = XC_Functional_Libxc::init_func(
         func_id, XC_POLARIZED, hybrid_alpha, hse_omega);
 
     for (xc_func_type &func : funcs)
     {
+        // Let Libxc apply a smooth low-density cutoff consistently to the
+        // energy and its derivatives.
+        xc_func_set_dens_threshold(&func, 1.0e-8);
         std::vector<double> exc(nrxx);
         std::vector<double> vrho(nrxx * nspin);
         std::vector<double> vsigma(nrxx * 3);
@@ -647,8 +925,9 @@ v_xc_meta_nspin4_lca(
         }
     }
 
-    // laplacian term: v += e2 * J * nabla^2(vlapl_sigma), same spectral
-    // operator as the collinear v_xc_meta path.
+    // laplacian term: v += e2 * J * nabla^2(vlapl_sigma). Use the same
+    // spectral operator as the energy (variational consistency); an FD kernel
+    // is only allowed if it is also used in the energy and stress.
     if (need_laplacian)
     {
         const int ng = chr->rhopw->npw;
@@ -708,6 +987,36 @@ v_xc_meta_nspin4_lca(
         }
     }
 
+    // The tau projection uses u(m) = grad S_eta(m); the scalar potential gains
+    // the exact chain-rule term b * (du/dm) . kin_vec. du/dm is the Hessian of
+    // the C2 radial map (radial.jacobian), finite at m=0 and equal to
+    // (I - m_hat m_hat)/|m| above the splice. For a collinear state (m || z,
+    // kin_vec || z) the term vanishes identically.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+    for (int ir = 0; ir < nrxx; ++ir)
+    {
+        const double b = 0.5 * (dtau[ir * nspin] - dtau[ir * nspin + 1]);
+        const auto& radial = spin_map[ir].radial;
+        if (b == 0.0)
+        {
+            continue;
+        }
+        const double kin_vec[3]
+            = {chr->kin_r[1][ir], chr->kin_r[2][ir], chr->kin_r[3][ir]};
+        // v_extra_j = b * sum_i (d u_i / d m_j) kin_vec_i
+        for (int j = 0; j < 3; ++j)
+        {
+            double vj = 0.0;
+            for (int i = 0; i < 3; ++i)
+            {
+                vj += radial.jacobian(i, j) * kin_vec[i];
+            }
+            v(j + 1, ir) += b * vj;
+        }
+    }
+
     double vtxc = 0.0;
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) reduction(+ : vtxc) schedule(static, 256)
@@ -750,6 +1059,15 @@ std::tuple<double,double,ModuleBase::matrix,ModuleBase::matrix> XC_Functional_Li
             = v_xc_meta_nspin4_lca(func_id, nrxx, omega, tpiba, chr, hybrid_alpha, hse_omega);
         ModuleBase::timer::end("XC_Functional_Libxc","v_xc_meta");
         return result;
+    }
+
+    // Noncollinear meta-GGA is only implemented by the LCA (gga_grad=2) graph.
+    // Any other gga_grad would fall through to the collinear spin-channel code
+    // below, which interprets the four rho components as four spin densities.
+    if (nspin == 4)
+    {
+        ModuleBase::WARNING_QUIT(
+            "v_xc_meta", "noncollinear meta-GGA is only implemented for gga_grad = 2");
     }
 
     //output of the subroutine
@@ -798,8 +1116,6 @@ std::tuple<double,double,ModuleBase::matrix,ModuleBase::matrix> XC_Functional_Li
     std::vector<double> vtau   ( nrxx * nspin            );
     std::vector<double> vlapl  ( nrxx * nspin            );
 
-    constexpr double rho_th  = 1e-8;
-    constexpr double tau_th  = 1e-8;
     // sgn for threshold mask
     std::vector<double> sgn( nrxx * nspin);
 #ifdef _OPENMP
@@ -810,36 +1126,14 @@ std::tuple<double,double,ModuleBase::matrix,ModuleBase::matrix> XC_Functional_Li
         sgn[i] = 1.0;
     }
 
-    if(nspin == 1)
-    {
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static, 1024)
-#endif
-        for( int ir=0; ir<nrxx; ++ir )
-        {
-            if ( rho[ir]<rho_th || std::abs(kin_r[ir])<tau_th)
-            {
-                sgn[ir] = 0.0;
-            }
-        }
-    }
-    else
-    {
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static, 512)
-#endif
-        for( int ir=0; ir<nrxx; ++ir )
-        {
-            if ( rho[ir*2]<rho_th || std::abs(kin_r[ir*2])<tau_th)
-                { sgn[ir*2] = 0.0; }
-            if ( rho[ir*2+1]<rho_th || std::abs(kin_r[ir*2+1])<tau_th)
-                { sgn[ir*2+1] = 0.0; }
-        }
-    }
+    // Low-density handling is delegated to Libxc's density threshold. The
+    // former hard sgn mask was not variational; sgn stays 1 everywhere so the
+    // energy and its derivatives correspond to the same discrete functional.
 
     for ( xc_func_type &func : funcs )
     {
         assert(func.info->family == XC_FAMILY_MGGA);
+        xc_func_set_dens_threshold(&func, 1.0e-8);
 
         ModuleBase::timer::start("Libxc","xc_mgga_exc_vxc");
         constexpr int nr_batch_size = 1024;

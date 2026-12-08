@@ -135,7 +135,9 @@ float* PW_Basis_K::get_gcar_data() const
 template <>
 double* PW_Basis_K::get_gcar_data() const
 {
-    return nullptr;
+    // grad_wfc builds the gradient from the Cartesian G+k vectors; return the
+    // host arrays that the unit tests populate instead of a null pointer.
+    return reinterpret_cast<double*>(this->gcar);
 }
 template <>
 float* PW_Basis_K::get_kvec_c_data() const
@@ -145,7 +147,7 @@ float* PW_Basis_K::get_kvec_c_data() const
 template <>
 double* PW_Basis_K::get_kvec_c_data() const
 {
-    return nullptr;
+    return reinterpret_cast<double*>(this->kvec_c);
 }
 
 template <typename FPTYPE, typename Device>

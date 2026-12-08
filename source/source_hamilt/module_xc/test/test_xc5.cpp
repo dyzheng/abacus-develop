@@ -7,6 +7,7 @@
 #include "../exx_info.h"
 #include "xc3_mock.h"
 #include "source_base/matrix.h"
+#include "source_io/module_parameter/parameter.h"
 #include "../../../source_base/parallel_reduce.h"
 
 /************************************************
@@ -409,6 +410,224 @@ TEST_F(XCTest_VXC_meta, vtxc_uses_valence_density)
     EXPECT_GT(std::abs(et2_nlcc),1.0e-3);
 }
 
+
+// The regularized local-collinear (LCA) nspin=4 meta-GGA path must reduce to
+// the collinear nspin=2 path when the magnetization is aligned with z and the
+// LCA spin map is unsaturated. This checks the forward (rho, sigma, lapl, tau)
+// and reverse (v, vofk) maps of v_xc_meta_nspin4_lca against v_xc_meta nspin=2.
+TEST_F(XCTest_VXC_meta, nspin4_collinear_limit_matches_nspin2)
+{
+    constexpr int nrxx = 5;
+
+    ModulePW::PW_Basis rhopw;
+    rhopw.nrxx = nrxx;
+    rhopw.npw = nrxx;
+    rhopw.nmaxgr = nrxx;
+    rhopw.nxyz = 1;
+    rhopw.gcar = new ModuleBase::Vector3<double>[nrxx];
+
+    UnitCell ucell;
+    ucell.tpiba = 1.0;
+    ucell.omega = 1.0;
+
+    // Common collinear densities: spin up/down and their kinetic densities.
+    double n_up[nrxx] = {0.0, 0.6, 1.2, 1.8, 2.4};
+    double n_dn[nrxx] = {0.0, 0.2, 0.4, 0.6, 0.8};
+    double k_up[nrxx] = {0.0, 0.3, 0.6, 0.9, 1.2};
+    double k_dn[nrxx] = {0.0, 0.1, 0.2, 0.3, 0.4};
+    for (int i = 0; i < nrxx; ++i)
+    {
+        rhopw.gcar[i] = 1.0;
+    }
+
+    XC_Functional::set_xc_type("MGGA_X_R2SCANL+MGGA_C_R2SCANL");
+    // The nspin=4 LCA path is gated on gga_grad==2. PARAM.inp is exposed as a
+    // const reference; the underlying Input_para is not const, so this test
+    // may temporarily override the gating parameter and restore it afterwards.
+    const int saved_gga_grad = PARAM.inp.gga_grad;
+    const_cast<Input_para&>(PARAM.inp).gga_grad = 2;
+
+    const double hybrid_alpha = XC_Functional::get_hybrid_alpha();
+    const double hse_omega = XC_Functional::get_hse_omega();
+
+    // ---- collinear nspin=2 reference ----
+    Charge chr2;
+    chr2.rhopw = &rhopw;
+    chr2.rho = new double*[2];
+    chr2.rho[0] = n_up;
+    chr2.rho[1] = n_dn;
+    chr2.rho_core = new double[nrxx]();
+    chr2.kin_r = new double*[2];
+    chr2.kin_r[0] = k_up;
+    chr2.kin_r[1] = k_dn;
+
+    const auto res2 = XC_Functional_Libxc::v_xc_meta(
+        XC_Functional::get_func_id(), nrxx, ucell.omega, ucell.tpiba, &chr2, 2, hybrid_alpha, hse_omega);
+
+    // ---- same state written as nspin=4 (n, mx, my, mz) and 4-component tau ----
+    double rho_n[nrxx], rho_mx[nrxx], rho_my[nrxx], rho_mz[nrxx];
+    double kin_0[nrxx], kin_1[nrxx], kin_2[nrxx], kin_3[nrxx];
+    for (int i = 0; i < nrxx; ++i)
+    {
+        rho_n[i] = n_up[i] + n_dn[i];
+        rho_mx[i] = 0.0;
+        rho_my[i] = 0.0;
+        rho_mz[i] = n_up[i] - n_dn[i];
+        kin_0[i] = k_up[i] + k_dn[i];
+        kin_1[i] = 0.0;
+        kin_2[i] = 0.0;
+        kin_3[i] = k_up[i] - k_dn[i];
+    }
+
+    Charge chr4;
+    chr4.rhopw = &rhopw;
+    chr4.rho = new double*[4];
+    chr4.rho[0] = rho_n;
+    chr4.rho[1] = rho_mx;
+    chr4.rho[2] = rho_my;
+    chr4.rho[3] = rho_mz;
+    chr4.rho_core = new double[nrxx]();
+    chr4.kin_r = new double*[4];
+    chr4.kin_r[0] = kin_0;
+    chr4.kin_r[1] = kin_1;
+    chr4.kin_r[2] = kin_2;
+    chr4.kin_r[3] = kin_3;
+
+    const auto res4 = XC_Functional_Libxc::v_xc_meta(
+        XC_Functional::get_func_id(), nrxx, ucell.omega, ucell.tpiba, &chr4, 4, hybrid_alpha, hse_omega);
+
+    const ModuleBase::matrix& v2 = std::get<2>(res2);
+    const ModuleBase::matrix& vf2 = std::get<3>(res2);
+    const ModuleBase::matrix& v4 = std::get<2>(res4);
+    const ModuleBase::matrix& vf4 = std::get<3>(res4);
+
+    EXPECT_NEAR(std::get<0>(res4), std::get<0>(res2), 1.0e-10);
+    EXPECT_NEAR(std::get<1>(res4), std::get<1>(res2), 1.0e-10);
+
+    for (int ir = 1; ir < nrxx; ++ir)
+    {
+        // Undo the diagonal collinear spin map: (n,mz) <-> (up,dn).
+        EXPECT_NEAR(v4(0, ir) + v4(3, ir), v2(0, ir), 1.0e-10);
+        EXPECT_NEAR(v4(0, ir) - v4(3, ir), v2(1, ir), 1.0e-10);
+        EXPECT_NEAR(v4(1, ir), 0.0, 1.0e-12);
+        EXPECT_NEAR(v4(2, ir), 0.0, 1.0e-12);
+
+        EXPECT_NEAR(vf4(0, ir) + vf4(3, ir), vf2(0, ir), 1.0e-10);
+        EXPECT_NEAR(vf4(0, ir) - vf4(3, ir), vf2(1, ir), 1.0e-10);
+        EXPECT_NEAR(vf4(1, ir), 0.0, 1.0e-12);
+        EXPECT_NEAR(vf4(2, ir), 0.0, 1.0e-12);
+    }
+
+    const_cast<Input_para&>(PARAM.inp).gga_grad = saved_gga_grad;
+}
+
+
+// The stress from the gga_grad=2 noncollinear meta-GGA graph must reduce to the
+// collinear nspin=2 meta-GGA stress for an m||z density (unsaturated).
+TEST_F(XCTest_VXC_meta, nspin4_stress_collinear_limit_matches_nspin2)
+{
+    constexpr int nrxx = 5;
+
+    ModulePW::PW_Basis rhopw;
+    rhopw.nrxx = nrxx;
+    rhopw.npw = nrxx;
+    rhopw.nmaxgr = nrxx;
+    rhopw.nxyz = 1;
+    rhopw.gcar = new ModuleBase::Vector3<double>[nrxx];
+    for (int i = 0; i < nrxx; ++i)
+    {
+        rhopw.gcar[i] = 1.0;
+    }
+
+    UnitCell ucell;
+    ucell.tpiba = 1.0;
+    ucell.omega = 1.0;
+    ucell.magnet.lsign_ = true;
+    elecstate::cal_ux(ucell, 4);
+
+    double n_up[nrxx] = {0.0, 0.6, 1.2, 1.8, 2.4};
+    double n_dn[nrxx] = {0.0, 0.2, 0.4, 0.6, 0.8};
+    double k_up[nrxx] = {0.0, 0.3, 0.6, 0.9, 1.2};
+    double k_dn[nrxx] = {0.0, 0.1, 0.2, 0.3, 0.4};
+
+    XC_Functional::set_xc_type("MGGA_X_R2SCANL+MGGA_C_R2SCANL");
+    const int saved_gga_grad = PARAM.inp.gga_grad;
+    const_cast<Input_para&>(PARAM.inp).gga_grad = 2;
+
+    // ---- collinear nspin=2 reference ----
+    Charge chr2;
+    chr2.rhopw = &rhopw;
+    chr2.rho = new double*[2];
+    chr2.rho[0] = n_up;
+    chr2.rho[1] = n_dn;
+    chr2.rho_core = new double[nrxx]();
+    chr2.rhog = new std::complex<double>*[2];
+    chr2.rhog[0] = new std::complex<double>[nrxx]();
+    chr2.rhog[1] = new std::complex<double>[nrxx]();
+    chr2.rhog_core = new std::complex<double>[nrxx]();
+    chr2.kin_r = new double*[2];
+    chr2.kin_r[0] = k_up;
+    chr2.kin_r[1] = k_dn;
+
+    double et2 = 0.0;
+    double vt2 = 0.0;
+    ModuleBase::matrix v2(2, nrxx);
+    v2.zero_out();
+    std::vector<double> stress2;
+    XC_Functional::gradcorr(et2, vt2, v2, &chr2, &rhopw, &ucell, stress2,
+                            true, 2, false, false, 0, 0.0, 0.0);
+
+    // ---- same state as nspin=4 (n, 0, 0, mz) ----
+    double rho_n[nrxx], rho_mx[nrxx], rho_my[nrxx], rho_mz[nrxx];
+    double kin_0[nrxx], kin_1[nrxx], kin_2[nrxx], kin_3[nrxx];
+    for (int i = 0; i < nrxx; ++i)
+    {
+        rho_n[i] = n_up[i] + n_dn[i];
+        rho_mx[i] = 0.0;
+        rho_my[i] = 0.0;
+        rho_mz[i] = n_up[i] - n_dn[i];
+        kin_0[i] = k_up[i] + k_dn[i];
+        kin_1[i] = 0.0;
+        kin_2[i] = 0.0;
+        kin_3[i] = k_up[i] - k_dn[i];
+    }
+
+    Charge chr4;
+    chr4.rhopw = &rhopw;
+    chr4.rho = new double*[4];
+    chr4.rho[0] = rho_n;
+    chr4.rho[1] = rho_mx;
+    chr4.rho[2] = rho_my;
+    chr4.rho[3] = rho_mz;
+    chr4.rho_core = new double[nrxx]();
+    chr4.rhog = new std::complex<double>*[2];
+    chr4.rhog[0] = new std::complex<double>[nrxx]();
+    chr4.rhog[1] = new std::complex<double>[nrxx]();
+    chr4.rhog_core = new std::complex<double>[nrxx]();
+    chr4.kin_r = new double*[4];
+    chr4.kin_r[0] = kin_0;
+    chr4.kin_r[1] = kin_1;
+    chr4.kin_r[2] = kin_2;
+    chr4.kin_r[3] = kin_3;
+
+    double et4 = 0.0;
+    double vt4 = 0.0;
+    ModuleBase::matrix v4(4, nrxx);
+    v4.zero_out();
+    std::vector<double> stress4;
+    XC_Functional::gradcorr(et4, vt4, v4, &chr4, &rhopw, &ucell, stress4,
+                            true, 4, true, false, 2, 0.0, 0.0);
+
+    // The two stress paths use slightly different low-density handling
+    // (Libxc threshold vs cal_sgn), so allow a 1e-8 window; this is far below
+    // any physical significance for the collinear-limit check.
+    for (int i = 0; i < 9; ++i)
+    {
+        EXPECT_NEAR(stress4[i], stress2[i], 1.0e-8);
+    }
+
+    const_cast<Input_para&>(PARAM.inp).gga_grad = saved_gga_grad;
+}
 
 int main(int argc, char **argv)
 {

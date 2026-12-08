@@ -44,14 +44,33 @@ void XC_Functional::gradcorr(double& etxc,
 {
     ModuleBase::TITLE("XC_Functional", "gradcorr");
 
-    if ((func_type == 3 || func_type == 5) && nspin == 4)
-    {
-        ModuleBase::WARNING_QUIT("gradcorr", "meta-GGA has not been implemented for nspin = 4 yet");
-    }
-
     if (func_type == 0 || func_type == 1)
     {
         return;
+    }
+
+#ifdef __LIBXC
+    // Noncollinear meta-GGA stress uses the gga_grad=2 LCA graph. Only the
+    // gradient- and Laplacian-metric parts are evaluated here; the tau part is
+    // added by Stress_Func::stress_mgga.
+    if (is_stress && use_libxc && nspin == 4 && (domag || domag_z) && gga_grad == 2
+        && (func_type == 3 || func_type == 5))
+    {
+        XC_Functional_Libxc::gradcorr_ncl_meta_lca(func_id,
+                                                   rhopw->nrxx,
+                                                   ucell->tpiba,
+                                                   chr,
+                                                   &XC_Functional::scaling_factor_xc,
+                                                   hybrid_alpha_in,
+                                                   hse_omega_in,
+                                                   stress_gga);
+        return;
+    }
+#endif
+
+    if ((func_type == 3 || func_type == 5) && nspin == 4)
+    {
+        ModuleBase::WARNING_QUIT("gradcorr", "meta-GGA has not been implemented for nspin = 4 yet");
     }
 
     if (is_stress && !use_libxc && nspin == 4 && (domag || domag_z) && gga_grad == 2)

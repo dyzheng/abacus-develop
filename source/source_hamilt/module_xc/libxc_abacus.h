@@ -77,6 +77,18 @@ namespace XC_Functional_Libxc
         const double hse_omega,
         std::vector<double>& stress_gga);
 
+    // Gradient- and Laplacian-metric stress of the gga_grad=2 noncollinear
+    // meta-GGA LCA graph (tau stress is handled by stress_mgga).
+    extern void gradcorr_ncl_meta_lca(
+        const std::vector<int>& func_id,
+        const std::size_t nrxx,
+        const double tpiba,
+        const Charge* const chr,
+        const std::map<int, double>* scaling_factor,
+        const double hybrid_alpha,
+        const double hse_omega,
+        std::vector<double>& stress_gga);
+
     // for mGGA functional
     extern std::tuple<double, double, ModuleBase::matrix, ModuleBase::matrix> v_xc_meta(
         const std::vector<int> &func_id,

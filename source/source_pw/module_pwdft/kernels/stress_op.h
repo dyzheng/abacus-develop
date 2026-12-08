@@ -163,6 +163,20 @@ struct cal_stress_mgga_op
     void operator()(const int& spin, const int& nrxx, const Real& w1, const T* gradwfc, Real* crosstaus);
 };
 
+// Noncollinear (nspin=4) version: accumulate the four kinetic-stress channels
+// (trace, mx, my, mz) from the up/down spinor gradients. Layout is
+// crosstaus[channel][ipol][ir] with strides 6*nrxx and nrxx.
+template <typename T, typename Device>
+struct cal_stress_mgga_nspin4_op
+{
+    using Real = typename GetTypeReal<T>::type;
+    void operator()(const int& nrxx,
+                    const Real& w1,
+                    const T* grad_up,
+                    const T* grad_down,
+                    Real* crosstaus);
+};
+
 // cpu version first, gpu version later
 template <typename FPTYPE, typename Device>
 struct cal_vkb_op

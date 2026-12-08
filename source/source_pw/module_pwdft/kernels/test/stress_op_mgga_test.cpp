@@ -42,4 +42,34 @@ TYPED_TEST(StressMggaTest, cal_stress_mgga_op) {
     EXPECT_EQ(crosstaus, expected_crosstaus);
 }
 
+
+TYPED_TEST(StressMggaTest, cal_stress_mgga_nspin4_op) {
+    using Type = typename std::tuple_element<0, decltype(TypeParam())>::type;
+    using Device = typename std::tuple_element<1, decltype(TypeParam())>::type;
+    using Real = typename GetTypeReal<Type>::type;
+
+    const int nrxx = 1;
+    const Real w1 = 1.0;
+
+    // grad_up = (1, i, 1+i), grad_down = (1, 1, 0); nonzero mx/my channels.
+    ct::Tensor grad = std::move(ct::Tensor(
+        {Type(1.0, 0.0), Type(0.0, 1.0), Type(1.0, 1.0),
+         Type(1.0, 0.0), Type(1.0, 0.0), Type(0.0, 0.0)}).to_device<Device>());
+
+    ct::Tensor crosstaus = std::move(ct::Tensor(
+        ct::DataTypeToEnum<Real>::value, ct::DeviceTypeToEnum<Device>::value, {4 * 6 * nrxx}));
+    crosstaus.zero();
+
+    ct::Tensor expected = std::move(ct::Tensor(
+        {Real(4.0), Real(2.0), Real(4.0), Real(2.0), Real(2.0), Real(4.0),
+         Real(4.0), Real(2.0), Real(0.0), Real(2.0), Real(2.0), Real(0.0),
+         Real(0.0), Real(-2.0), Real(-4.0), Real(-2.0), Real(-2.0), Real(0.0),
+         Real(0.0), Real(-2.0), Real(0.0), Real(2.0), Real(2.0), Real(4.0)}).to_device<Device>());
+
+    auto solver = cal_stress_mgga_nspin4_op<Type, typename ct::ContainerToPsi<Device>::type>();
+    solver(nrxx, w1, grad.data<Type>(), grad.data<Type>() + 3 * nrxx, crosstaus.data<Real>());
+
+    EXPECT_EQ(crosstaus, expected);
+}
+
 } // namespace hamilt

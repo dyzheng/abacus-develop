@@ -5,6 +5,7 @@
 #include "source_base/matrix.h"
 #include "source_basis/module_pw/pw_basis_k.h"
 #include "source_pw/module_pwdft/kernels/meta_op.h"
+#include "source_pw/module_pwdft/kernels/veff_op.h"
 #include "source_base/kernels/math_kernel_op.h"
 
 #include <source_base/macros.h>
@@ -80,7 +81,12 @@ class Meta<OperatorPW<T, Device>> : public OperatorPW<T, Device>
     Device* ctx = {};
     base_device::DEVICE_CPU* cpu_ctx = {};
     T *porter = nullptr;
+    T *porter1 = nullptr;
     using meta_op = meta_pw_op<Real, Device>;
+    // For npol==2 the four vofk channels form a 2x2 spin matrix
+    // V = v0*I + vx*sx + vy*sy + vz*sz. veff_pw_op already implements exactly
+    // this matrix-vector product on CPU/GPU/ROCm, so reuse it here.
+    using spin_matrix_op = veff_pw_op<Real, Device>;
     using vector_mul_vector_op = ModuleBase::vector_mul_vector_op<T, Device>;
     using resmem_complex_op = base_device::memory::resize_memory_op<T, Device>;
     using delmem_complex_op = base_device::memory::delete_memory_op<T, Device>;

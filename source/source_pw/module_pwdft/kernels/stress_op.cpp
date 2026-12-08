@@ -430,6 +430,39 @@ void cal_stress_mgga_op<T, Device>::operator()(const int& spin,
     }
 }
 
+template <typename T, typename Device>
+void cal_stress_mgga_nspin4_op<T, Device>::operator()(const int& nrxx,
+                                                      const Real& w1,
+                                                      const T* grad_up,
+                                                      const T* grad_down,
+                                                      Real* crosstaus)
+{
+    const Real two_w = 2.0 * w1;
+    for (int ir = 0; ir < nrxx; ir++)
+    {
+        int ipol = 0;
+        for (int ix = 0; ix < 3; ix++)
+        {
+            for (int iy = 0; iy < ix + 1; iy++)
+            {
+                const T gux = grad_up[ix * nrxx + ir];
+                const T guy = grad_up[iy * nrxx + ir];
+                const T gdx = grad_down[ix * nrxx + ir];
+                const T gdy = grad_down[iy * nrxx + ir];
+                const Real uu = (std::conj(gux) * guy).real();
+                const Real dd = (std::conj(gdx) * gdy).real();
+                const T mix = Real(0.5) * (std::conj(gux) * gdy + std::conj(guy) * gdx);
+                Real* base = crosstaus + ipol * nrxx + ir;
+                base[0 * 6 * nrxx] += two_w * (uu + dd);
+                base[1 * 6 * nrxx] += two_w * 2.0 * mix.real();
+                base[2 * 6 * nrxx] += two_w * 2.0 * mix.imag();
+                base[3 * 6 * nrxx] += two_w * (uu - dd);
+                ipol += 1;
+            }
+        }
+    }
+}
+
 // cpu version first, gpu version later
 template <typename FPTYPE>
 struct cal_vkb_op<FPTYPE, base_device::DEVICE_CPU>
@@ -754,6 +787,8 @@ template struct synchronize_ptrs<base_device::DEVICE_CPU>;
 
 template struct cal_stress_mgga_op<std::complex<float>, base_device::DEVICE_CPU>;
 template struct cal_stress_mgga_op<std::complex<double>, base_device::DEVICE_CPU>;
+template struct cal_stress_mgga_nspin4_op<std::complex<float>, base_device::DEVICE_CPU>;
+template struct cal_stress_mgga_nspin4_op<std::complex<double>, base_device::DEVICE_CPU>;
 
 template struct cal_dbecp_noevc_nl_op<float, base_device::DEVICE_CPU>;
 template struct cal_stress_nl_op<float, base_device::DEVICE_CPU>;

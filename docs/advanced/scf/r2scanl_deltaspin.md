@@ -11,8 +11,11 @@
    - `MGGA_X_R2SCANL`（id 718）
    - `MGGA_C_R2SCANL`（id 719）
 3. **必须使用共线自旋 `nspin 2`**。
-   - ABACUS 目前未实现 meta-GGA 的非共线（`nspin 4`）路径：`gradcorr()` 会直接报错 `meta-GGA has not been implemented for nspin = 4 yet`。
-   - DeltaSpin 支持 `nspin 2`（约束 z 分量）和 `nspin 4`；与 r2SCAN-L 组合时只能用 `nspin 2`。
+   - `accel` 分支已提供**实验性**的 meta-GGA 非共线（`nspin 4`）SCF 路径，但必须显式设置
+     `gga_grad 2`，且目前仅支持 CPU、不支持力/应力；`gradcorr()` 仍会拦截 `nspin=4` meta-GGA
+     的应力路径。非共线路径尚未做生产级验证。
+   - DeltaSpin 支持 `nspin 2`（约束 z 分量）和 `nspin 4`；与 r2SCAN-L 组合时**推荐仍用 `nspin 2`**，
+     `nspin 4` + DeltaSpin 目前未验证。
 4. meta-GGA 需要动能密度参与电荷混合，建议设置 `mixing_tau 1`。
 
 ## 2. 泛函写法
@@ -45,7 +48,7 @@ dft_functional    MGGA_X_R2SCANL+MGGA_C_R2SCANL
 ecutwfc           50          # ∇²ρ 对截断能敏感，建议比常规 PBE 更高
 mixing_tau        1           # meta-GGA 必须开启
 
-# --- 自旋：DeltaSpin + meta-GGA 只能用共线 nspin=2 ---
+# --- 自旋：DeltaSpin + meta-GGA 推荐共线 nspin=2（nspin=4 实验性、未验证）---
 nspin             2
 
 # --- SCF ---
@@ -104,7 +107,7 @@ Fe
   - 只给一个数：作为 z 分量目标（共线），即 `mz = mag`；
   - 给三个数：作为 `(mx, my, mz)` 矢量目标；
   - 配合 `angle1` / `angle2` 也可用角度形式。
-- `sc`：约束标志。共线只需一个 `sc 1` 约束 z；非共线用 `sc 1 1 1`（但 r2SCAN-L 不支持 `nspin 4`）。
+- `sc`：约束标志。共线只需一个 `sc 1` 约束 z；非共线用 `sc 1 1 1`（r2SCAN-L 的 `nspin 4` 路径为实验性）。
 - `lambda`（可选）：给定初始拉格朗日乘子加速收敛，单位为 eV/μB，可写 1 个（z）或 3 个分量。
 
 ## 5. 关键参数说明
@@ -112,7 +115,7 @@ Fe
 | 参数 | 作用 | 备注 |
 |---|---|---|
 | `dft_functional` | 泛函 | 必填 `MGGA_X_R2SCANL+MGGA_C_R2SCANL` |
-| `nspin` | 自旋 | r2SCAN-L 只能 `2`（meta-GGA 不支持 `4`） |
+| `nspin` | 自旋 | 推荐 `2`；`4` 为实验性（需 `gga_grad 2`，仅 CPU、无应力） |
 | `mixing_tau` | 混合动能密度 | meta-GGA 必须 `1` |
 | `sc_mag_switch` | 开启 DeltaSpin | `1` |
 | `sc_thr` | lambda 收敛判据（RMS，μB） | 常用 `1e-4` |

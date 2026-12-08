@@ -14,7 +14,11 @@ void ElecStatePW<T, Device>::cal_tau(const psi::Psi<T, Device>& psi)
     for (int ik = 0; ik < psi.get_nk(); ++ik)
     {
         psi.fix_k(ik);
-        int npw = psi.get_current_ngk();
+        const int ngk = psi.get_current_ngk();
+        // For spinors get_current_ngk() returns the full basis (both spin
+        // components), while meta_op expects the per-component count.
+        int npw = (PARAM.inp.nspin == 4) ? ngk / 2 : ngk;
+        const int npwk = this->basis->npwk[ik];
         int current_spin = 0;
         if (PARAM.inp.nspin == 2)
         {
@@ -23,25 +27,72 @@ void ElecStatePW<T, Device>::cal_tau(const psi::Psi<T, Device>& psi)
         int nbands = psi.get_nbands();
         for (int ibnd = 0; ibnd < nbands; ibnd++)
         {
-            this->basis->recip_to_real(this->ctx, &psi(ibnd,0), this->wfcr, ik);
-
             const auto w1 = static_cast<Real>(this->wg(ik, ibnd) / ucell->omega);
+
+            // Noncollinear case: build the four kinetic-density channels
+            // (trace + Pauli) from both spinor gradients using the DOMAG kernel,
+            // mirroring ElecStatePW::rhoBandK.
+            if (PARAM.inp.nspin == 4)
+            {
+                for (int j = 0; j < 3; j++)
+                {
+                    setmem_complex_op()(this->wfcr, 0, this->charge->nrxx);
+                    setmem_complex_op()(this->wfcr_another_spin, 0, this->charge->nrxx);
+
+                    meta_op()(this->ctx,
+                              ik,
+                              j,
+                              npwk,
+                              this->basis->npwk_max,
+                              static_cast<Real>(ucell->tpiba),
+                              this->basis->template get_gcar_data<Real>(),
+                              this->basis->template get_kvec_c_data<Real>(),
+                              &psi(ibnd, 0),
+                              this->wfcr);
+                    this->basis->recip_to_real(this->ctx, this->wfcr, this->wfcr, ik);
+
+                    meta_op()(this->ctx,
+                              ik,
+                              j,
+                              npwk,
+                              this->basis->npwk_max,
+                              static_cast<Real>(ucell->tpiba),
+                              this->basis->template get_gcar_data<Real>(),
+                              this->basis->template get_kvec_c_data<Real>(),
+                              &psi(ibnd, npw),
+                              this->wfcr_another_spin);
+                    this->basis->recip_to_real(
+                        this->ctx, this->wfcr_another_spin, this->wfcr_another_spin, ik);
+
+                    elecstate_pw_op()(this->ctx,
+                                      PARAM.globalv.domag,
+                                      PARAM.globalv.domag_z,
+                                      this->charge->nrxx,
+                                      w1,
+                                      this->kin_r,
+                                      this->wfcr,
+                                      this->wfcr_another_spin);
+                }
+                continue;
+            }
+
+            this->basis->recip_to_real(this->ctx, &psi(ibnd, 0), this->wfcr, ik);
 
             // kinetic energy density
             for (int j = 0; j < 3; j++)
             {
-                setmem_complex_op()(this->wfcr, 0,  this->charge->nrxx);
+                setmem_complex_op()(this->wfcr, 0, this->charge->nrxx);
 
                 meta_op()(this->ctx,
-                            ik,
-                            j,
-                            npw,
-                            this->basis->npwk_max,
-                            static_cast<Real>(ucell->tpiba),
-                            this->basis->template get_gcar_data<Real>(),
-                            this->basis->template get_kvec_c_data<Real>(),
-                            &psi(ibnd, 0),
-                            this->wfcr);
+                          ik,
+                          j,
+                          npw,
+                          this->basis->npwk_max,
+                          static_cast<Real>(ucell->tpiba),
+                          this->basis->template get_gcar_data<Real>(),
+                          this->basis->template get_kvec_c_data<Real>(),
+                          &psi(ibnd, 0),
+                          this->wfcr);
 
                 this->basis->recip_to_real(this->ctx, this->wfcr, this->wfcr, ik);
 

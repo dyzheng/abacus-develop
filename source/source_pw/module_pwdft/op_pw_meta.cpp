@@ -30,13 +30,14 @@ Meta<OperatorPW<T, Device>>::Meta(Real tpiba_in,
     this->vk_col = vk_col;
     this->wfcpw = wfcpw_in;
     resmem_complex_op()(this->porter, this->wfcpw->nmaxgr, "Meta<PW>::porter");
-
+    resmem_complex_op()(this->porter1, this->wfcpw->nmaxgr, "Meta<PW>::porter1");
 }
 
 template<typename T, typename Device>
 Meta<OperatorPW<T, Device>>::~Meta()
 {
     delmem_complex_op()(this->porter);
+    delmem_complex_op()(this->porter1);
 }
 
 template<typename T, typename Device>
@@ -57,9 +58,11 @@ void Meta<OperatorPW<T, Device>>::act(
     ModuleBase::timer::start("Operator", "MetaPW");
     if(is_first_node)
     {
-        // nbasis already counts npol components per band, so the full buffer
-        // is nbasis*nbands (the old /npol only matched npol==1).
-        setmem_complex_op()(tmhpsi, 0, nbasis * nbands);
+        // `nbands` is the number of spin components in the requested range,
+        // i.e. it already contains the npol factor (see Psi::to_range and
+        // VeffPW::act). Each spinor band occupies `nbasis` coefficients, so
+        // the physical buffer is nbasis*nbands/npol elements.
+        setmem_complex_op()(tmhpsi, 0, nbasis * nbands / npol);
     }
 
     const int current_spin = this->isk[this->ik];
@@ -67,34 +70,34 @@ void Meta<OperatorPW<T, Device>>::act(
 
     if (npol == 2)
     {
-        if (!std::is_same<Device, base_device::DEVICE_CPU>::value)
-        {
-            ModuleBase::WARNING_QUIT(
-                "MetaPW", "noncollinear meta-GGA (npol=2) is only implemented for the CPU device so far");
-        }
         if (this->vk_row < 4 || this->vk_col < this->wfcpw->nrxx)
         {
             ModuleBase::WARNING_QUIT(
                 "MetaPW", "noncollinear meta-GGA needs four vofk channels (I, x, y, z) on the full grid");
         }
 
-        const int nrxx = this->wfcpw->nrxx;
-        const int nmaxgr = this->wfcpw->nmaxgr;
-        std::vector<T> g0(nmaxgr);
-        std::vector<T> g1(nmaxgr);
-        std::vector<T> s0(nmaxgr);
-        std::vector<T> s1(nmaxgr);
-        const int stride = nbasis;
+        // The four vofk channels are contiguous in memory (row-major 4 x vk_col).
+        // CPU kernels consume an array of row pointers; GPU/ROCm kernels consume
+        // the flat base pointer. Both conventions are satisfied by this table.
+        const Real* vk_channels[4] = {this->vk,
+                                      this->vk + this->vk_col,
+                                      this->vk + 2 * this->vk_col,
+                                      this->vk + 3 * this->vk_col};
 
-        for (int ib = 0; ib < nbands; ++ib)
+        // `nbands` counts the npol spin components, so advance one spinor
+        // band (npol components) per iteration. Each component occupies
+        // max_npw coefficients and the full spinor band occupies `nbasis`.
+        for (int ib = 0; ib < nbands; ib += npol)
         {
-            const T* psi0 = tmpsi_in + static_cast<std::size_t>(ib) * stride;
+            const std::size_t base = static_cast<std::size_t>(ib) * max_npw;
+            const T* psi0 = tmpsi_in + base;
             const T* psi1 = psi0 + max_npw;
-            T* hpsi0 = tmhpsi + static_cast<std::size_t>(ib) * stride;
+            T* hpsi0 = tmhpsi + base;
             T* hpsi1 = hpsi0 + max_npw;
 
             for (int j = 0; j < 3; ++j)
             {
+                // Gradient of the up and down spinor components (G space).
                 meta_op()(this->ctx,
                           this->ik,
                           j,
@@ -104,9 +107,7 @@ void Meta<OperatorPW<T, Device>>::act(
                           wfcpw->get_gcar_data<Real>(),
                           wfcpw->get_kvec_c_data<Real>(),
                           psi0,
-                          g0.data());
-                wfcpw->recip_to_real(this->ctx, g0.data(), g0.data(), this->ik);
-
+                          this->porter);
                 meta_op()(this->ctx,
                           this->ik,
                           j,
@@ -116,21 +117,17 @@ void Meta<OperatorPW<T, Device>>::act(
                           wfcpw->get_gcar_data<Real>(),
                           wfcpw->get_kvec_c_data<Real>(),
                           psi1,
-                          g1.data());
-                wfcpw->recip_to_real(this->ctx, g1.data(), g1.data(), this->ik);
+                          this->porter1);
+                wfcpw->recip_to_real(this->ctx, this->porter, this->porter, this->ik);
+                wfcpw->recip_to_real(this->ctx, this->porter1, this->porter1, this->ik);
 
-                for (int ir = 0; ir < nrxx; ++ir)
-                {
-                    const Real v0 = this->vk[0 * this->vk_col + ir];
-                    const Real vx = this->vk[1 * this->vk_col + ir];
-                    const Real vy = this->vk[2 * this->vk_col + ir];
-                    const Real vz = this->vk[3 * this->vk_col + ir];
-                    // V_tau = v0 * I + vx*sx + vy*sy + vz*sz
-                    s0[ir] = (v0 + vz) * g0[ir] + T(vx, -vy) * g1[ir];
-                    s1[ir] = T(vx, vy) * g0[ir] + (v0 - vz) * g1[ir];
-                }
+                // (s0,s1) = [v0*I + vx*sx + vy*sy + vz*sz] (g0,g1), in real space.
+                spin_matrix_op()(this->ctx, this->vk_col, this->porter, this->porter1, vk_channels);
 
-                wfcpw->real_to_recip(this->ctx, s0.data(), s0.data(), this->ik);
+                // Back to G space and apply the adjoint gradient, accumulating
+                // into the two spinor components of hpsi.
+                wfcpw->real_to_recip(this->ctx, this->porter, this->porter, this->ik);
+                wfcpw->real_to_recip(this->ctx, this->porter1, this->porter1, this->ik);
                 meta_op()(this->ctx,
                           this->ik,
                           j,
@@ -139,11 +136,9 @@ void Meta<OperatorPW<T, Device>>::act(
                           this->tpiba,
                           wfcpw->get_gcar_data<Real>(),
                           wfcpw->get_kvec_c_data<Real>(),
-                          s0.data(),
+                          this->porter,
                           hpsi0,
                           true);
-
-                wfcpw->real_to_recip(this->ctx, s1.data(), s1.data(), this->ik);
                 meta_op()(this->ctx,
                           this->ik,
                           j,
@@ -152,7 +147,7 @@ void Meta<OperatorPW<T, Device>>::act(
                           this->tpiba,
                           wfcpw->get_gcar_data<Real>(),
                           wfcpw->get_kvec_c_data<Real>(),
-                          s1.data(),
+                          this->porter1,
                           hpsi1,
                           true);
             }
@@ -198,6 +193,8 @@ Meta<OperatorPW<T, Device>>::Meta(const Meta<OperatorPW<T_in, Device_in>> *meta)
     {
         ModuleBase::WARNING_QUIT("MetaPW", "Constuctor of Operator::MetaPW is failed, please check your code!");
     }
+    resmem_complex_op()(this->porter, this->wfcpw->nmaxgr, "Meta<PW>::porter");
+    resmem_complex_op()(this->porter1, this->wfcpw->nmaxgr, "Meta<PW>::porter1");
 }
 
 template class Meta<OperatorPW<std::complex<float>, base_device::DEVICE_CPU>>;

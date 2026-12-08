@@ -34,7 +34,7 @@ void Charge_Mixing::Kerker_screen_recip(std::complex<double>* drhog)
         /// new mixing method only support nspin=2 not nspin=4
         if (is >= 1)
         {
-            if (this->mixing_gg0_mag <= 0.0001 || this->mixing_beta_mag <= 0.1)
+            if (this->mixing_gg0_mag <= 0.0001)
             {
 #ifdef __DEBUG
                 assert(is == 1); // make sure break works
@@ -114,7 +114,7 @@ void Charge_Mixing::Kerker_screen_real(double* drhor)
 
         if (is >= 1)
         {
-            if (this->mixing_gg0_mag <= 0.0001 || this->mixing_beta_mag <= 0.1)
+            if (this->mixing_gg0_mag <= 0.0001)
             {
 #ifdef __DEBUG
                 assert(is == 1); /// make sure break works
