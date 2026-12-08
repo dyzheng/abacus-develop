@@ -68,3 +68,23 @@ cd tests/17_DS_DFTU/27_LCAO_DS_S4_Z && OMP_NUM_THREADS=4 mpirun --allow-run-as-r
 cd tests/17_DS_DFTU/dassp_fe2_s4 && OMP_NUM_THREADS=4 mpirun --allow-run-as-root -np 1 ../../../build/abacus_basic_para
 grep -i "falling back" OUT.*/warning.log
 ```
+
+---
+
+## 6. S3a 增量（2026-12-08）：真实 DMR/投影 Gram 只读探针
+
+- `run_dassp_loop`（complex<double>）新增 opt-in、只读的诊断：`ABA_DASSP_PROBE=1`
+  时，经 `p_operator`（`DeltaSpin<OperatorLCAO<complex,complex>>`）读 `pre_hr[a]`，
+  计算密度矩阵层约束 Gram 的对角 `Tr(P_a P_a)=Σ_{pairs,R}|P_a|_F^2`，打印
+  `[dassp-probe] outer .. constraints=.. maxTr(WaWa)=.. sumTr(WaWa)=..`。只读，
+  不改 μ/能量/收敛；随后仍告警回退 BFGS。
+- 构建：`deltaspin` 仅重编 `dassp_loop.cpp` + relink，EXIT=0。
+- 在 `dassp_fe2_s4`（27_Z 的 dassp 版，noncolin nspin=4，Bcc Fe₂，z 约束 2 原子）：
+  ```
+  [dassp-probe] outer=1 constraints=2 maxTr(WaWa)=63.3152 sumTr(WaWa)=126.63
+  ```
+  回退告警出现（99 次，每外步），收敛，`FINAL_ETOT=-6777.701002879971 eV`。
+- 结论：真实非共线 Bcc-Fe₂ 的 on-site 约束 Gram 近似对角、良态（跨原子重叠 ~0），
+  rank-revealing/LICQ 退化在此不触发（与此前 MBIS `condM≈1–3` 一致）；DMR/`pre_hr`
+  管线在 `run_dassp_loop` 内可用。下一步（S3b）：用该 Gram + `occupied_projector`
+  实现真正的 X/Y/Λ 步与 `H(Y)` 重建，替换回退。

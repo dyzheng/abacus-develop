@@ -8625,3 +8625,17 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 文档：`2026-12-08-dassp-s2b-e2e-skeleton-validation.md`、本日志。
 - 下一步（S3）：用 `DasspLcaoProblem` 实现真正 X/Y/Λ 单环（`occupied_projector` 广义本征 +
   `M_ab=Σ_k Re Tr(PI_a PI_b)` + `H(Y)` 重建 + λ 写回），先 np=1/gamma，对照 BFGS。
+
+## 2026-12-08 (S6.118): DASSP S3a——真实 DMR/投影 Gram 只读探针（非共线 Bcc-Fe₂）
+
+- `run_dassp_loop`（complex<double>）加 opt-in `ABA_DASSP_PROBE=1` 只读诊断：经 `p_operator`
+  读 `pre_hr[a]`，算 `Tr(P_a P_a)`（约束 Gram 对角），打印，再回退 BFGS（不改物理）。
+- 实测 `dassp_fe2_s4`（noncolin nspin=4，Bcc Fe₂，2 个 z 约束）：
+  `constraints=2 maxTr(WaWa)=63.3152 sum=126.63` → on-site Gram 近对角、良态，
+  跨原子~0，rank-revealing 不触发（与 S6.104 MBIS `condM≈1–3` 一致）。
+  回退告警 99 次，收敛 `FINAL_ETOT=-6777.701002879971 eV`。
+- 构建：仅重编 `dassp_loop.cpp`+relink，EXIT=0。
+- 文件：`source/source_lcao/module_deltaspin/dassp_loop.cpp`、
+  `2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §6、本日志。
+- 下一步（S3b）：`DasspLcaoProblem` 用 Gram + `occupied_projector` 实现 X/Y/Λ 与 `H(Y)`
+  重建，替换回退；先 np=1/gamma，对照 BFGS。
