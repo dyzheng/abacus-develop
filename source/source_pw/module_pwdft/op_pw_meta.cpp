@@ -4,6 +4,9 @@
 #include "source_hamilt/module_xc/xc_functional.h"
 #include "source_base/tool_quit.h"
 
+#include <type_traits>
+#include <vector>
+
 namespace hamilt {
 
 template<typename T, typename Device>
@@ -54,12 +57,109 @@ void Meta<OperatorPW<T, Device>>::act(
     ModuleBase::timer::start("Operator", "MetaPW");
     if(is_first_node)
     {
-        setmem_complex_op()(tmhpsi, 0, nbasis*nbands/npol);
+        // nbasis already counts npol components per band, so the full buffer
+        // is nbasis*nbands (the old /npol only matched npol==1).
+        setmem_complex_op()(tmhpsi, 0, nbasis * nbands);
     }
 
     const int current_spin = this->isk[this->ik];
     int max_npw = nbasis / npol;
-    //npol == 2 case has not been considered
+
+    if (npol == 2)
+    {
+        if (!std::is_same<Device, base_device::DEVICE_CPU>::value)
+        {
+            ModuleBase::WARNING_QUIT(
+                "MetaPW", "noncollinear meta-GGA (npol=2) is only implemented for the CPU device so far");
+        }
+        if (this->vk_row < 4 || this->vk_col < this->wfcpw->nrxx)
+        {
+            ModuleBase::WARNING_QUIT(
+                "MetaPW", "noncollinear meta-GGA needs four vofk channels (I, x, y, z) on the full grid");
+        }
+
+        const int nrxx = this->wfcpw->nrxx;
+        const int nmaxgr = this->wfcpw->nmaxgr;
+        std::vector<T> g0(nmaxgr);
+        std::vector<T> g1(nmaxgr);
+        std::vector<T> s0(nmaxgr);
+        std::vector<T> s1(nmaxgr);
+        const int stride = nbasis;
+
+        for (int ib = 0; ib < nbands; ++ib)
+        {
+            const T* psi0 = tmpsi_in + static_cast<std::size_t>(ib) * stride;
+            const T* psi1 = psi0 + max_npw;
+            T* hpsi0 = tmhpsi + static_cast<std::size_t>(ib) * stride;
+            T* hpsi1 = hpsi0 + max_npw;
+
+            for (int j = 0; j < 3; ++j)
+            {
+                meta_op()(this->ctx,
+                          this->ik,
+                          j,
+                          ngk_ik,
+                          this->wfcpw->npwk_max,
+                          this->tpiba,
+                          wfcpw->get_gcar_data<Real>(),
+                          wfcpw->get_kvec_c_data<Real>(),
+                          psi0,
+                          g0.data());
+                wfcpw->recip_to_real(this->ctx, g0.data(), g0.data(), this->ik);
+
+                meta_op()(this->ctx,
+                          this->ik,
+                          j,
+                          ngk_ik,
+                          this->wfcpw->npwk_max,
+                          this->tpiba,
+                          wfcpw->get_gcar_data<Real>(),
+                          wfcpw->get_kvec_c_data<Real>(),
+                          psi1,
+                          g1.data());
+                wfcpw->recip_to_real(this->ctx, g1.data(), g1.data(), this->ik);
+
+                for (int ir = 0; ir < nrxx; ++ir)
+                {
+                    const Real v0 = this->vk[0 * this->vk_col + ir];
+                    const Real vx = this->vk[1 * this->vk_col + ir];
+                    const Real vy = this->vk[2 * this->vk_col + ir];
+                    const Real vz = this->vk[3 * this->vk_col + ir];
+                    // V_tau = v0 * I + vx*sx + vy*sy + vz*sz
+                    s0[ir] = (v0 + vz) * g0[ir] + T(vx, -vy) * g1[ir];
+                    s1[ir] = T(vx, vy) * g0[ir] + (v0 - vz) * g1[ir];
+                }
+
+                wfcpw->real_to_recip(this->ctx, s0.data(), s0.data(), this->ik);
+                meta_op()(this->ctx,
+                          this->ik,
+                          j,
+                          ngk_ik,
+                          this->wfcpw->npwk_max,
+                          this->tpiba,
+                          wfcpw->get_gcar_data<Real>(),
+                          wfcpw->get_kvec_c_data<Real>(),
+                          s0.data(),
+                          hpsi0,
+                          true);
+
+                wfcpw->real_to_recip(this->ctx, s1.data(), s1.data(), this->ik);
+                meta_op()(this->ctx,
+                          this->ik,
+                          j,
+                          ngk_ik,
+                          this->wfcpw->npwk_max,
+                          this->tpiba,
+                          wfcpw->get_gcar_data<Real>(),
+                          wfcpw->get_kvec_c_data<Real>(),
+                          s1.data(),
+                          hpsi1,
+                          true);
+            }
+        }
+        ModuleBase::timer::end("Operator", "MetaPW");
+        return;
+    }
 
     for (int ib = 0; ib < nbands; ++ib)
     {

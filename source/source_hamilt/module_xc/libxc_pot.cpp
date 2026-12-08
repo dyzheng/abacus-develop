@@ -445,6 +445,291 @@ std::tuple<double,double,ModuleBase::matrix> XC_Functional_Libxc::v_xc_libxc(		/
 
 //XC_POLARIZED, XC_UNPOLARIZED: internal flags used in LIBXC, denote the polarized(nspin=1) or unpolarized(nspin=2) calculations, definition can be found in xc.h from LIBXC
 
+// Noncollinear (nspin=4) meta-GGA via the gga_grad=2 regularized projected
+// local-collinear (LCA) map, extended with the kinetic density tau and the
+// density Laplacian lapl = nabla^2 rho required by (r2)SCAN-L.
+static std::tuple<double,double,ModuleBase::matrix,ModuleBase::matrix>
+v_xc_meta_nspin4_lca(
+    const std::vector<int> &func_id,
+    const int &nrxx,
+    const double &omega,
+    const double tpiba,
+    const Charge* const chr,
+    const double hybrid_alpha,
+    const double hse_omega)
+{
+    constexpr int nspin = 2;
+    constexpr int nchannel = 4;
+
+    double etxc = 0.0;
+    ModuleBase::matrix v(nchannel, nrxx);
+    ModuleBase::matrix vofk(nchannel, nrxx);
+
+    const bool need_laplacian = XC_Functional::get_need_laplacian();
+    const bool is_hybrid_mgga = (XC_Functional::get_func_type() == 5);
+
+    // ---- forward: rho_sigma, grad, laplacian, tau from the LCA map ----
+    std::vector<ModuleXC::NcggaSpinMapPoint> spin_map(nrxx);
+    std::vector<double> rho(nrxx * nspin);
+    std::vector<double> tau(nrxx * nspin);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 1024)
+#endif
+    for (int ir = 0; ir < nrxx; ++ir)
+    {
+        const std::array<double, 3> magnetization
+            = {{chr->rho[1][ir], chr->rho[2][ir], chr->rho[3][ir]}};
+        const ModuleXC::NcggaRadialPoint radial
+            = ModuleXC::make_ncgga_radial_point(magnetization, ModuleXC::ncgga_lca_radial_eta());
+        spin_map[ir] = ModuleXC::make_ncgga_spin_map_point(
+            chr->rho[0][ir] + chr->rho_core[ir], radial);
+        rho[ir * nspin] = spin_map[ir].spin_density[0];
+        rho[ir * nspin + 1] = spin_map[ir].spin_density[1];
+
+        // tau_s = (tau_trace +/- m_hat . tau_vec) / 4, since ABACUS stores
+        // kin_r = sum_s |grad psi_s|^2 and libxc expects tau = |grad psi|^2 / 2.
+        const double tau_trace = chr->kin_r[0][ir];
+        double tau_proj = 0.0;
+        for (int i = 0; i < 3; ++i)
+        {
+            tau_proj += radial.direction[i] * chr->kin_r[i + 1][ir];
+        }
+        tau[ir * nspin] = 0.25 * (tau_trace + tau_proj);
+        tau[ir * nspin + 1] = 0.25 * (tau_trace - tau_proj);
+    }
+
+    std::vector<std::vector<ModuleBase::Vector3<double>>> gdr;
+    std::vector<double> lapl;
+    XC_Functional_Libxc::cal_gdr_and_lapl(nspin, nrxx, rho, tpiba, chr, gdr, lapl, need_laplacian);
+    const std::vector<double> sigma = XC_Functional_Libxc::convert_sigma(gdr);
+
+    std::vector<double> drho(nrxx * nspin, 0.0);
+    std::vector<double> dsigma(nrxx * 3, 0.0);
+    std::vector<double> dtau(nrxx * nspin, 0.0);
+    std::vector<double> dlapl(nrxx * nspin, 0.0);
+
+    constexpr double rho_th = 1e-8;
+    constexpr double grho_th = 1e-12;
+    constexpr double tau_th = 1e-8;
+    std::vector<double> sgn(nrxx * nspin, 1.0);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+    for (int ir = 0; ir < nrxx; ++ir)
+    {
+        if (rho[ir * nspin] < rho_th || std::sqrt(std::abs(sigma[ir * 3])) < grho_th
+            || std::abs(tau[ir * nspin]) < tau_th)
+        {
+            sgn[ir * nspin] = 0.0;
+        }
+        if (rho[ir * nspin + 1] < rho_th || std::sqrt(std::abs(sigma[ir * 3 + 2])) < grho_th
+            || std::abs(tau[ir * nspin + 1]) < tau_th)
+        {
+            sgn[ir * nspin + 1] = 0.0;
+        }
+    }
+
+    std::vector<xc_func_type> funcs = XC_Functional_Libxc::init_func(
+        func_id, XC_POLARIZED, hybrid_alpha, hse_omega);
+
+    for (xc_func_type &func : funcs)
+    {
+        std::vector<double> exc(nrxx);
+        std::vector<double> vrho(nrxx * nspin);
+        std::vector<double> vsigma(nrxx * 3);
+        std::vector<double> vlapl(nrxx * nspin);
+        std::vector<double> vtau(nrxx * nspin);
+
+        constexpr int nr_batch_size = 1024;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, nr_batch_size)
+#endif
+        for (int ir_start = 0; ir_start < nrxx; ir_start += nr_batch_size)
+        {
+            const int ir_end = std::min(ir_start + nr_batch_size, nrxx);
+            const int nrxx_thread = ir_end - ir_start;
+            xc_mgga_exc_vxc(
+                &func,
+                nrxx_thread,
+                rho.data() + ir_start * nspin,
+                sigma.data() + ir_start * 3,
+                lapl.data() + ir_start * nspin,
+                tau.data() + ir_start * nspin,
+                exc.data() + ir_start,
+                vrho.data() + ir_start * nspin,
+                vsigma.data() + ir_start * 3,
+                vlapl.data() + ir_start * nspin,
+                vtau.data() + ir_start * nspin);
+        }
+
+        double factor = 1.0;
+        if (is_hybrid_mgga && func.info->number == XC_MGGA_X_SCAN)
+        {
+            factor = (1.0 - hybrid_alpha);
+        }
+
+        for (int is = 0; is < nspin; ++is)
+        {
+#ifdef _OPENMP
+#pragma omp parallel for reduction(+ : etxc) schedule(static, 256)
+#endif
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                etxc += ModuleBase::e2 * factor * exc[ir] * rho[ir * nspin + is] * sgn[ir * nspin + is];
+            }
+        }
+
+        for (int is = 0; is < nspin; ++is)
+        {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                const double sg = sgn[ir * nspin + is];
+                drho[ir * nspin + is] += factor * vrho[ir * nspin + is] * sg;
+                dtau[ir * nspin + is] += factor * vtau[ir * nspin + is] * sg;
+                dlapl[ir * nspin + is] += factor * vlapl[ir * nspin + is] * sg;
+            }
+        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+        for (int ir = 0; ir < nrxx; ++ir)
+        {
+            dsigma[ir * 3] += factor * vsigma[ir * 3] * sgn[ir * nspin];
+            dsigma[ir * 3 + 1]
+                += factor * vsigma[ir * 3 + 1] * sgn[ir * nspin] * sgn[ir * nspin + 1];
+            dsigma[ir * 3 + 2] += factor * vsigma[ir * 3 + 2] * sgn[ir * nspin + 1];
+        }
+    }
+    XC_Functional_Libxc::finish_func(funcs);
+
+    // ---- reverse: map the two spin derivatives back to (n, mx, my, mz) ----
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+    for (int ir = 0; ir < nrxx; ++ir)
+    {
+        for (int channel = 0; channel < nchannel; ++channel)
+        {
+            v(channel, ir) = ModuleBase::e2
+                             * (spin_map[ir].jacobian(0, channel) * drho[ir * nspin]
+                                + spin_map[ir].jacobian(1, channel) * drho[ir * nspin + 1]);
+        }
+    }
+
+    std::vector<ModuleBase::Vector3<double>> h_up(nrxx);
+    std::vector<ModuleBase::Vector3<double>> h_down(nrxx);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+    for (int ir = 0; ir < nrxx; ++ir)
+    {
+        h_up[ir] = ModuleBase::e2
+                   * (2.0 * dsigma[ir * 3] * gdr[0][ir] + dsigma[ir * 3 + 1] * gdr[1][ir]);
+        h_down[ir] = ModuleBase::e2
+                     * (2.0 * dsigma[ir * 3 + 2] * gdr[1][ir] + dsigma[ir * 3 + 1] * gdr[0][ir]);
+    }
+    std::vector<double> div_up(nrxx);
+    std::vector<double> div_down(nrxx);
+    XC_Functional::grad_dot(h_up.data(), div_up.data(), chr->rhopw, tpiba);
+    XC_Functional::grad_dot(h_down.data(), div_down.data(), chr->rhopw, tpiba);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+    for (int ir = 0; ir < nrxx; ++ir)
+    {
+        for (int channel = 0; channel < nchannel; ++channel)
+        {
+            v(channel, ir) -= spin_map[ir].jacobian(0, channel) * div_up[ir]
+                              + spin_map[ir].jacobian(1, channel) * div_down[ir];
+        }
+    }
+
+    // laplacian term: v += e2 * J * nabla^2(vlapl_sigma), same spectral
+    // operator as the collinear v_xc_meta path.
+    if (need_laplacian)
+    {
+        const int ng = chr->rhopw->npw;
+        const double tpiba2 = tpiba * tpiba;
+        std::vector<double> lap_r(nrxx);
+        std::vector<std::complex<double>> lap_g(ng);
+        std::vector<double> lapv(nrxx * nspin, 0.0);
+        for (int is = 0; is < nspin; ++is)
+        {
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                lap_r[ir] = dlapl[ir * nspin + is];
+            }
+            chr->rhopw->real2recip(lap_r.data(), lap_g.data());
+            for (int ig = 0; ig < ng; ++ig)
+            {
+                double g2 = 0.0;
+                for (int i = 0; i < 3; ++i)
+                {
+                    g2 += chr->rhopw->gcar[ig][i] * chr->rhopw->gcar[ig][i];
+                }
+                lap_g[ig] *= -g2 * tpiba2;
+            }
+            chr->rhopw->recip2real(lap_g.data(), lap_r.data());
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                lapv[ir * nspin + is] = lap_r[ir];
+            }
+        }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+        for (int ir = 0; ir < nrxx; ++ir)
+        {
+            for (int channel = 0; channel < nchannel; ++channel)
+            {
+                v(channel, ir) += ModuleBase::e2
+                                  * (spin_map[ir].jacobian(0, channel) * lapv[ir * nspin]
+                                     + spin_map[ir].jacobian(1, channel) * lapv[ir * nspin + 1]);
+            }
+        }
+    }
+
+    // tau potential: vofk = a * I + b * (m_hat . sigma), with
+    // a = (vtau_up + vtau_dn)/2, b = (vtau_up - vtau_dn)/2.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 512)
+#endif
+    for (int ir = 0; ir < nrxx; ++ir)
+    {
+        const double a = 0.5 * (dtau[ir * nspin] + dtau[ir * nspin + 1]);
+        const double b = 0.5 * (dtau[ir * nspin] - dtau[ir * nspin + 1]);
+        vofk(0, ir) = a;
+        for (int i = 0; i < 3; ++i)
+        {
+            vofk(i + 1, ir) = b * spin_map[ir].radial.direction[i];
+        }
+    }
+
+    double vtxc = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for collapse(2) reduction(+ : vtxc) schedule(static, 256)
+#endif
+    for (int channel = 0; channel < nchannel; ++channel)
+    {
+        for (int ir = 0; ir < nrxx; ++ir)
+        {
+            vtxc += v(channel, ir) * chr->rho[channel][ir];
+        }
+    }
+
+#ifdef __MPI
+    Parallel_Reduce::reduce_pool(etxc);
+    Parallel_Reduce::reduce_pool(vtxc);
+#endif
+    etxc *= omega / chr->rhopw->nxyz;
+    vtxc *= omega / chr->rhopw->nxyz;
+
+    return std::make_tuple(etxc, vtxc, std::move(v), std::move(vofk));
+}
+
 // [etxc, vtxc, v, vofk] = XC_Functional::v_xc(...)
 std::tuple<double,double,ModuleBase::matrix,ModuleBase::matrix> XC_Functional_Libxc::v_xc_meta(
     const std::vector<int> &func_id,
@@ -458,6 +743,14 @@ std::tuple<double,double,ModuleBase::matrix,ModuleBase::matrix> XC_Functional_Li
 {
     ModuleBase::TITLE("XC_Functional_Libxc","v_xc_meta");
     ModuleBase::timer::start("XC_Functional_Libxc","v_xc_meta");
+
+    if (nspin == 4 && PARAM.inp.gga_grad == 2)
+    {
+        std::tuple<double,double,ModuleBase::matrix,ModuleBase::matrix> result
+            = v_xc_meta_nspin4_lca(func_id, nrxx, omega, tpiba, chr, hybrid_alpha, hse_omega);
+        ModuleBase::timer::end("XC_Functional_Libxc","v_xc_meta");
+        return result;
+    }
 
     //output of the subroutine
     double etxc = 0.0;

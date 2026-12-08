@@ -60,20 +60,62 @@ r2SCAN-L 额外依赖每自旋通道的 `τ_σ` 与 `L_σ = ∇²rho_σ`。
   严格实现还需加 `∂τ_σ/∂m`（经由 `m̂` 的径向方向雅可比）项。
 - `vtxc = ∫ Σ_x V_x rho_x`
 
-## 实现分阶段
+## 实现进展（截至 2026-12-08）
 
-- **Stage 0（已完成）**：`nspin=4` 的 4 分量 `kin_r`（τ 迹 + Pauli 分量）。
+> 状态：**实验性 / 未通过数值验证，不可用于生产计算。**
+
+- **Stage 0（已完成，commit `36cd2980b`）**：`nspin=4` 的 4 分量 `kin_r`（τ 迹 + Pauli 分量）。
   - `elecstate_pw.cpp::rhoBandK` 的 `nspin==4` 分支，在 `func_type==3` 时用两个旋量的实空间梯度、复用 `elecstate_pw_op` 的 DOMAG 内核累加 `kin_r[0..3]`。
-- **Stage 1**：`v_xc_meta` 支持 `nspin=4` 的 LCA 前向/反向（含 `ρ, σ, τ, L`），移除 `gradcorr` 对 `(func_type==3||5)&&nspin==4` 的拦截（仅 `gga_grad==2`）。
-- **Stage 2**：`MetaPW` 支持 `npol=2` 的 2×2 `vofk`（`vofk_I I + vofk_vec·σ`），`deband` 用 τ 矩阵收缩。
-- **Stage 3**：force/stress（vtau、vlapl、映射雅可比、`∂τ_σ/∂m`）。
-- **Stage 4**：验证
-  - 共线极限（`m∥z`）应退化为 nspin=2 的 r2SCAN-L，能量/力/应力对齐；
-  - 与 `gga_grad=2` 的 GGA 对照；
-  - 有限差分力/应力。
+  - 「m∥z 共线极限」下可与 nspin=2 的 τ 约定对应。
+- **Stage 1（已实现，未验证）**：`libxc_pot.cpp` 新增 `v_xc_meta_nspin4_lca()`。
+  - 前向：LCA 映射得到 `ρ_σ`；`g_σ`、`L_σ=∇²ρ_σ` 用映射后密度的 FFT/谱算子；`τ_σ=(kin_0 ± m̂·kin_vec)/4`。
+  - 反向：`J` 映射回 `(n,mx,my,mz)` 的 `v`；梯度项 `-J∇·h_σ`；Laplacian 项 `+e² J ∇²(vlapl_σ)`；`vofk = a I + b m̂·σ`。
+  - 生效条件：`nspin==4 && PARAM.inp.gga_grad==2`（默认 `gga_grad=3`，即默认不启用）。
+  - 已编译通过。
+- **Stage 2（已实现 CPU，未验证）**：`op_pw_meta.cpp` 增加 `npol==2` 分支。
+  - 用 2×2 的 `V_τ = vofk_0 I + vofk_vec·σ` 作用于双旋量，`V00=v0+vz, V01=vx-i vy, V10=vx+i vy, V11=v0-vz`。
+  - 仅 CPU（`DEVICE_CPU`）；GPU/ROCm 直接 `WARNING_QUIT`。
+  - 已编译通过。
 
-## 已知前置阻塞
+### 已做的快速验证（未通过）
 
-- `elecstate_pw_cal_tau.cpp` 在 `nspin=4` 下原本只累加第一个旋量（本次 Stage 0 在 `rhoBandK` 的 meta 路径修正了 SCF 所需部分；`cal_tau` 的 ELF 路径待后续同步）。
-- `op_pw_meta.cpp` 中 `npol == 2` 尚未实现，Stage 2 处理。
-- `xc_grad.cpp` 对 meta `nspin=4` 仍有硬性拦截，Stage 1 放开（仅 gga_grad=2）。
+- Si₂（非磁）r2SCAN-L：
+  - nspin=1 收敛：`-212.7406 eV`。
+  - nspin=4（`noncolin 1`, `gga_grad 2`, m=0）在 60 步内**未收敛**（`SCF IS NOT CONVERGED`，`-212.5630 eV`，drho≈3.5e-4，残余 `mz≈0.23`）。
+- Fe₂（AFM, m∥z）nspin=4（`gga_grad 2`）能跑起来（无崩溃、无拦截），但 80 步内未收敛，能量与 nspin=2 差约 `0.017 eV`。
+- 结论：**当前实现尚未与 nspin=2/develop 对齐，存在 bug 或收敛性问题，必须继续排查后才能启用。**
+
+### 已知问题 / 风险
+
+1. nspin=4 meta SCF 不收敛或收敛很慢，尚不能排除：
+   - τ 映射的 `1/4` 因子与 ABACUS `vofk` 约定是否一致；
+   - 2×2 `vofk` 算子的 Pauli 约定/符号；
+   - 反向遗漏 `∂τ_σ/∂m`（`m̂` 方向雅可比）项；
+   - 非共线自旋混合（mixing）本身收敛慢。
+2. `lapv` 反向用的是“对 `vlapl_σ` 做谱 ∇² 再乘 J”，需与 nspin2 逐项核对符号/归一化。
+3. `npol=2` 的 MetaPW 仅 CPU，性能很差（Si₂ 小例中 `MetaPW` 占总时间 ~76%）。
+4. `xc_grad.cpp:49` 对 meta `nspin=4` 的硬拦截**仍然保留**；force/stress 尚未实现，因此只可能做 SCF（且当前不收敛）。
+5. `elecstate_pw_cal_tau.cpp`（ELF 路径）在 nspin=4 下仍只算第一个旋量，未同步。
+
+## 未完成的开发计划
+
+- **Stage 2b**：`npol=2` 的 GPU/ROCm 实现；用设备内核替换 host `std::vector` 缓冲；性能优化。
+- **Stage 3**：force/stress
+  - 补齐 vtau、vlapl、映射雅可比的应力/力项，包含 `∂τ_σ/∂m`；
+  - 移除/放宽 `xc_grad.cpp:49` 对 `gga_grad==2` 的拦截；
+  - 与 nspin=2 的力/应力逐项对齐。
+- **Stage 4**：数值验证
+  - 以 `m∥z` 的 nspin=4 对照 nspin=2 的 r2SCAN-L（能量/力/应力）；
+  - 与 `gga_grad=2` 的 GGA 对照（验证 LCA 映射与反向）；
+  - 有限差分力/应力；不同 m 方向；
+  - 收敛性调参（mixing、solver、初始磁矩）。
+- **附加**：
+  - 同步 `cal_tau` 的 nspin=4 ELF 路径；
+  - 增加 XC 层单测（固定密度下 nspin=4 LCA 与 nspin=2 的 v/vofk 对比）。
+
+## 涉及文件
+
+- `source/source_estate/elecstate_pw.cpp`（Stage 0）
+- `source/source_hamilt/module_xc/libxc_pot.cpp`（Stage 1）
+- `source/source_pw/module_pwdft/op_pw_meta.cpp`（Stage 2）
+- 参考：`libxc_tools.cpp`、`xc_ncgga_radial.*`、`xc_functional_ncgga_lca.*`（gga_grad=2）
