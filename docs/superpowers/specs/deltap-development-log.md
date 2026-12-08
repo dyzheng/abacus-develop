@@ -8652,3 +8652,16 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 修复：初版 orthonormality O(n⁴) 导致 600s 超时；改 O(n³) 且仅首外步，运行<500s 完成。
 - 文件：`dassp_loop.cpp`、`2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §7、本日志。
 - 下一步（S3c）：接 Y/Λ 步（G、仿射投影、H(Y) 重建、λ 写回），np=1 对照 BFGS。
+
+## 2026-12-08 (S6.120): DASSP S3c 前置——自旋子约束算子 W_a(k) 与矩表示解码（非共线 Bcc-Fe₂）
+
+- `run_dassp_loop` 加 opt-in `ABA_DASSP_WCHECK=1`：折叠 `pre_hr[a]`→`W_a(k)`，与旋量 DMK
+  收缩比较 `Q_a` 与 `Mi_z`。修复初版按轨道维（54）分配缓冲导致的 `malloc invalid size` 崩溃。
+- 关键发现：nspin=4 `pre_hr` 已是**自旋子维**（nbasis=nrow=108=2×54）；DMK 布局**交错**
+  （2*orb+spin）；`Tr(pre_hr·Y)` 给**电荷**（≈3.43），需 **σ_z 加权**得矩；
+  `Mz=Σ_k Tr((σ_z⊗P_a)Y)`、每 k 权重 1（用 `kv_.wk` 会小 n_k 倍）。
+- 实测 `dassp_fe2_s4`：`Mi_z=±2.15`，`Qz_interleaved=±2.16`，`absErr≈0.012/0.013`（~0.6%，
+  残差来自 DMK↔DMR 折叠一致性）→ **自旋子约束算子/密度层矩表示已验证**。
+- 构建仅重编 `dassp_loop.cpp`+relink EXIT=0；回退 BFGS 不变。
+- 文件：`dassp_loop.cpp`、本日志、`2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §8。
+- 下一步（S3d）：用已验证 `W_a(k)/Q_a/M_ab` 实现 Y-step + `H(Y)` 重建 + λ 写回，对照 BFGS。

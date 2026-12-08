@@ -109,3 +109,26 @@ grep -i "falling back" OUT.*/warning.log
 - 构建：仅重编 `dassp_loop.cpp`+relink，EXIT=0；总运行 <500 s 内完成（XCHECK 一次）。
 - 下一步（S3c）：在 X 步基础上接 Y/Λ 步（`G=H(Y)+(1-δ)Λ+β(Y−P)`、仿射投影、`H(Y)` 重建、
   λ 写回），先 np=1 与 BFGS 对照收敛步数/M/ETOT。
+
+---
+
+## 8. S3c 前置增量（2026-12-08）：自旋子约束算子 W_a(k) 与矩表示解码
+
+- `run_dassp_loop` 加 opt-in `ABA_DASSP_WCHECK=1`（outer_step==1、np=1）：
+  折叠 `pre_hr[a]` 到 k 空间得 `W_a(k)`，与旋量 DMK 收缩，比较 `Q_a=Tr(W_a Y)` 与 `Mi_z`。
+- **关键发现**：
+  1. nspin=4 的 `pre_hr[iat]` 已是**自旋子维**（`get_nbasis()==nrow==108==2×54`），
+     初版按轨道维 54 分配缓冲导致 `malloc invalid size` 崩溃；改 108 后安全。
+  2. DMK 自旋子布局为**交错**（index = 2*orb + spin）。
+  3. `Tr(pre_hr·Y)≈+3.43`（两原子同号）= 原子**电荷**，非矩；需 **σ_z 加权**才得矩。
+  4. 正确矩：`Mz = Σ_k Tr((σ_z⊗P_a(k)) Y(k))`，**每 k 权重 1**（用 `kv_.wk` 会小 n_k 倍）。
+- 实测 `dassp_fe2_s4`（nspin=4，Bcc Fe₂，nk=4，nrow=108）：
+  ```
+  iat=0 Mi_z= 2.14558  Qz_interleaved= 2.15753  absErr=0.0119
+  iat=1 Mi_z=-2.18627  Qz_interleaved=-2.19943  absErr=0.0132
+  ```
+  → 与 `cal_moment` 的 `Mi_z` 吻合到 ~0.6%（残差来自 k 空间 DMK↔实空间 DMR 折叠一致性），
+  **自旋子约束算子与密度层矩表示已验证**——Y 步所需的 `W_a(k)`、`Q_a`、`M_ab` 均可构造。
+- 构建：仅重编 `dassp_loop.cpp`+relink，EXIT=0；回退 BFGS 不变。
+- 下一步（S3d）：用已验证的 `W_a(k)`/`Q_a` 实现 Y-step（`G=H(Y)+(1-δ)Λ+β(Y−P)`、仿射投影、
+  `H(Y)` 重建、λ 写回），np=1 与 BFGS 对照。

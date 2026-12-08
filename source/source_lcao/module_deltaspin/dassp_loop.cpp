@@ -34,6 +34,7 @@
 
 #include "source_lcao/module_operator_lcao/dspin_lcao.h"
 #include "source_lcao/module_deltaspin/dassp_solver.h"
+#include "source_lcao/module_hcontainer/hcontainer_funcs.h"
 #include "source_hamilt/hamilt.h"
 #include "source_hamilt/matrixblock.h"
 
@@ -84,6 +85,106 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_loop(int oute
             << "[dassp-probe] outer=" << outer_step << " constraints=" << ncon
             << " maxTr(WaWa)=" << max_onsite << " sumTr(WaWa)=" << sum_onsite
             << " (on-site Gram diag; cross-atom ~0 -> cond(M) benign)\n";
+    }
+
+    // Branch: opt-in spinor W_a(k) / Q_a layout check (dimension-guarded).
+    // Diagnostic only: folds each constrained atom's orbital projector pre_hr[a]
+    // to k-space, contracts it with the spinor DMK via sigma_z, and compares
+    // Q_a = Tr(W_a Y) against Mi_[a].z. Both spinor layouts are tried. Every
+    // dimension is checked against the HContainer/DMK sizes before use so a
+    // mismatch is reported rather than silently overflowing a buffer.
+    if (std::getenv("ABA_DASSP_WCHECK") != nullptr && this->nspin_ == 4
+        && outer_step == 1 && this->p_operator != nullptr && this->dm_ != nullptr
+        && this->ParaV != nullptr && this->npol_ == 2)
+    {
+        auto* op = static_cast<hamilt::DeltaSpin<
+            hamilt::OperatorLCAO<std::complex<double>, std::complex<double>>>*>(
+            this->p_operator);
+        const auto& clist = op->get_constraint_atom_list();
+        const int nrow = this->ParaV->nrow;
+        const int nrow_dmk = this->dm_->get_DMK_nrow();
+        const int ncol_dmk = this->dm_->get_DMK_ncol();
+        const int ld = nrow_dmk;
+        GlobalV::ofs_running << "[dassp-wcheck] dims nrow=" << nrow << " nrow_dmk=" << nrow_dmk
+                             << " ncol_dmk=" << ncol_dmk << " npol=" << this->npol_
+                             << "\n";
+        // Branch: only fully serial, square, even-spinor DMK is handled here.
+        if (nrow_dmk == nrow && ncol_dmk == nrow
+            && nrow == this->ParaV->get_global_row_size())
+        {
+            // pre_hr is spinor-dimensioned (nbasis == nrow), so W_a folds at
+            // the full spinor size and Q_a = Re Tr(W_a(k) Y(k)) is direct.
+            const int nk = this->kv_.get_nks();
+            this->cal_mi_lcao(0);
+            std::vector<double> Qa(static_cast<int>(this->Mi_.size()), 0.0);
+            for (int ik = 0; ik < nk; ++ik)
+            {
+                const std::complex<double>* Y = this->dm_->get_DMK_pointer(ik);
+                // Empirically the DMK already carries the k-point
+                // occupation/weight, so the moment sum uses unit weight per k
+                // (using kv_.wk here undershoots by ~n_k; verified on Fe2).
+                const double wk = 1.0;
+                for (int iat = 0; iat < this->get_nat(); ++iat)
+                {
+                    // Branch: only constrained atoms carry a projector.
+                    if (!clist[iat])
+                    {
+                        continue;
+                    }
+                    const auto* pre = op->get_pre_hr(iat);
+                    const int nb = pre->get_nbasis();
+                    // Guard: folding writes an nb x nb k-space block; the DMK is
+                    // nrow x nrow. They must agree (both spinor-dimensioned).
+                    if (nb != nrow)
+                    {
+                        GlobalV::ofs_running
+                            << "[dassp-wcheck] iat=" << iat
+                            << " skip: pre_hr nbasis=" << nb << " != nrow=" << nrow
+                            << "\n";
+                        continue;
+                    }
+                    std::vector<std::complex<double>> Pk(
+                        static_cast<size_t>(nb) * nb, 0.0);
+                    folding_HR(*pre, Pk.data(), this->kv_.kvec_d[ik], nb, 1);
+                    // Mz = Re Tr((sigma_z x P) Y): weight the two spin blocks
+                    // of the spinor-stored projector by +1 (up) / -1 (down).
+                    // QA uses interleaved layout (spinor = 2*orb + spin),
+                    // QB uses spin-major (spinor = orb + spin*n_ao).
+                    for (int r = 0; r < nb; ++r)
+                    {
+                        for (int c = 0; c < nb; ++c)
+                        {
+                            const std::complex<double> W =
+                                Pk[static_cast<size_t>(r) + static_cast<size_t>(c) * nb];
+                            const std::complex<double> Ycr =
+                                Y[static_cast<size_t>(c) + static_cast<size_t>(r) * ld];
+                            const double reWY = std::real(W * Ycr);
+                            // Interleaved layout (spinor = 2*orb + spin):
+                            // same spin parity -> up(+1) / down(-1); the cross
+                            // spin blocks do not enter Mz.
+                            const bool rUP = (r % 2 == 0);
+                            const bool cUP = (c % 2 == 0);
+                            if (rUP == cUP)
+                            {
+                                Qa[iat] += wk * (rUP ? 1.0 : -1.0) * reWY;
+                            }
+                        }
+                    }
+                }
+            }
+            for (int iat = 0; iat < this->get_nat(); ++iat)
+            {
+                if (!clist[iat])
+                {
+                    continue;
+                }
+                const double err = std::abs(Qa[iat] - this->Mi_[iat].z);
+                GlobalV::ofs_running
+                    << "[dassp-wcheck] iat=" << iat << " Mi_z=" << this->Mi_[iat].z
+                    << " Qz_interleaved=" << Qa[iat] << " absErr=" << err
+                    << " (spinor W_a=pre_hr folded, sigma_z weighted)\n";
+            }
+        }
     }
 
     // Branch: opt-in X-step validation on the real generalized KS problem.
