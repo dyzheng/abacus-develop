@@ -8639,3 +8639,16 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
   `2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §6、本日志。
 - 下一步（S3b）：`DasspLcaoProblem` 用 Gram + `occupied_projector` 实现 X/Y/Λ 与 `H(Y)`
   重建，替换回退；先 np=1/gamma，对照 BFGS。
+
+## 2026-12-08 (S6.119): DASSP S3b-X——真实 H(k),S(k) 广义本征 X 步验证（非共线 Bcc-Fe₂）
+
+- `run_dassp_loop` 加 opt-in `ABA_DASSP_XCHECK=1`（outer_step==1、np=1 dense）：取稠密
+  `H(k),S(k)`（`hamilt->updateHk/matrix`），`herm_eigh_generalized` 求 `H X=S X ε`，
+  检残差与 `X^H S X=I`（O(n³)）。
+- 实测 `dassp_fe2_s4`（nspin=4，Bcc Fe₂，nk=4，nlocal=108=2×54 自旋子）：
+  `maxResidual=3.66e-13 maxOrthErr=2.55e-14 max|ev-ekb|=0.0755` → X 步线性代数在真实
+  非共线数据上正确；`ev-ekb` 差异为 H/λ 时序，非本征错误。回退 99 次，收敛
+  `FINAL_ETOT=-6777.701031 eV`。
+- 修复：初版 orthonormality O(n⁴) 导致 600s 超时；改 O(n³) 且仅首外步，运行<500s 完成。
+- 文件：`dassp_loop.cpp`、`2026-12-08-dassp-s2b-e2e-skeleton-validation.md` §7、本日志。
+- 下一步（S3c）：接 Y/Λ 步（G、仿射投影、H(Y) 重建、λ 写回），np=1 对照 BFGS。

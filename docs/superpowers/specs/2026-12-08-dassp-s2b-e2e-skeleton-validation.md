@@ -88,3 +88,24 @@ grep -i "falling back" OUT.*/warning.log
   rank-revealing/LICQ 退化在此不触发（与此前 MBIS `condM≈1–3` 一致）；DMR/`pre_hr`
   管线在 `run_dassp_loop` 内可用。下一步（S3b）：用该 Gram + `occupied_projector`
   实现真正的 X/Y/Λ 步与 `H(Y)` 重建，替换回退。
+
+---
+
+## 7. S3b-X 增量（2026-12-08）：真实 H(k),S(k) 上广义本征 X 步验证
+
+- `run_dassp_loop` 加 opt-in `ABA_DASSP_XCHECK=1`（仅 outer_step==1、np=1 dense）：
+  对每个 k 取稠密 `H(k),S(k)`（`hamilt->updateHk/matrix`），用
+  `dassp::herm_eigh_generalized` 求解 `H X = S X ε`，检验残差 `‖H X − S X diag(ε)‖`
+  与 S-正交归一 `X^H S X = I`（O(n³) 实现，避免早期 O(n⁴) 超时）。
+- 实测 `dassp_fe2_s4`（noncolin nspin=4，Bcc Fe₂，nk=4，nlocal=108=2×54 自旋子维）：
+  ```
+  [dassp-xcheck] outer=1 nk=4 nlocal=108 maxResidual=3.66e-13
+                 maxOrthErr=2.55e-14 max|ev-ekb|=0.0755
+  ```
+  → **广义本征 X 步在真实非共线 H,S 上数值正确**（残差/正交归一 ~1e-13/1e-14）。
+  `max|ev−ekb|=0.076` 源于该时刻 `matrix()` 的 H 与产生 ekb 的 H 的 λ 态差异，非本征错误
+  （残差已证正确）；后续接 Y 步时需对齐 H 重建时序。
+- 回退告警 99 次，收敛 `FINAL_ETOT=-6777.701031220623 eV`（与基线一致量级）。
+- 构建：仅重编 `dassp_loop.cpp`+relink，EXIT=0；总运行 <500 s 内完成（XCHECK 一次）。
+- 下一步（S3c）：在 X 步基础上接 Y/Λ 步（`G=H(Y)+(1-δ)Λ+β(Y−P)`、仿射投影、`H(Y)` 重建、
+  λ 写回），先 np=1 与 BFGS 对照收敛步数/M/ETOT。

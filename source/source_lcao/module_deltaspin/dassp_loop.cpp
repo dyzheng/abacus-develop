@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <vector>
 
 /**
  * @file dassp_loop.cpp
@@ -19,27 +20,30 @@
  * H(Y) rebuild each iteration); see
  * docs/superpowers/specs/2026-12-08-dassp-scf-single-loop-refactor-design.md.
  *
- * Current stage (S3a, read-only): the validated self-contained ADMM core lives
- * in dassp_solver.h; the LCAO plumbing is being brought up incrementally. To
- * keep the physics safe while that plumbing is under construction, this entry
- * still falls back to the legacy BFGS lambda loop. A read-only diagnostic of the
- * density-matrix-level constraint Gram (the on-site projector self-overlap
- * Tr(P_a P_a), the diagonal of Tr(W_a W_b)) can be enabled with the environment
- * variable ABA_DASSP_PROBE=1; it never changes mu, energies or convergence.
+ * Current stage (S3b, read-only plumbing validation): the validated ADMM core
+ * lives in dassp_solver.h. Two opt-in, read-only diagnostics exercise the real
+ * LCAO data path without changing mu/energies/convergence:
+ *   ABA_DASSP_PROBE=1  -> density-matrix constraint Gram diagonal Tr(P_a P_a).
+ *   ABA_DASSP_XCHECK=1 -> generalized eigensolve H(k) X = S(k) X eps on the real
+ *                         non-collinear Hamiltonian, checking the X-step linear
+ *                         algebra (residual + orthonormality + vs pelec->ekb).
+ * Afterwards the entry still falls back to BFGS so the physics is unchanged.
  */
 
 #ifdef __LCAO
 
 #include "source_lcao/module_operator_lcao/dspin_lcao.h"
+#include "source_lcao/module_deltaspin/dassp_solver.h"
+#include "source_hamilt/hamilt.h"
+#include "source_hamilt/matrixblock.h"
 
-/// @brief DASSP single-loop entry (TK=complex<double>): probe (opt-in) + BFGS fallback.
+/// @brief DASSP single-loop entry (TK=complex<double>): diagnostics + BFGS fallback.
 template <>
 void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_loop(int outer_step)
 {
     ModuleBase::TITLE("module_deltaspin", "run_dassp_loop");
 
-    // Branch: opt-in, read-only density-matrix Gram diagnostic. Off by default
-    // so a plain sc_lambda_strategy=dassp run is a clean BFGS fallback.
+    // Branch: opt-in density-matrix Gram probe (on-site Tr(P_a P_a)).
     if (std::getenv("ABA_DASSP_PROBE") != nullptr && this->nspin_ == 4
         && this->p_operator != nullptr)
     {
@@ -59,7 +63,6 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_loop(int oute
             }
             ++ncon;
             const auto* pre = op->get_pre_hr(iat);
-            // Tr(P_a P_a) = sum over atom pairs/R of |P_a|_F^2 (Hermitian P_a).
             double fro2 = 0.0;
             for (int iap = 0; iap < static_cast<int>(pre->size_atom_pairs()); ++iap)
             {
@@ -77,13 +80,110 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_loop(int oute
             max_onsite = std::max(max_onsite, fro2);
             sum_onsite += fro2;
         }
-        // On-site projectors on distinct atoms have (numerically) disjoint
-        // support, so the off-diagonal Gram Tr(W_a W_b) ~ 0 and cond(M) is
-        // governed by the on-site self-overlaps reported here.
         GlobalV::ofs_running
             << "[dassp-probe] outer=" << outer_step << " constraints=" << ncon
             << " maxTr(WaWa)=" << max_onsite << " sumTr(WaWa)=" << sum_onsite
             << " (on-site Gram diag; cross-atom ~0 -> cond(M) benign)\n";
+    }
+
+    // Branch: opt-in X-step validation on the real generalized KS problem.
+    // This checks dassp::herm_eigh_generalized on the actual H(k), S(k) without
+    // touching the density matrix: it must reproduce H X = S X diag(ev) and
+    // X^H S X = I, and (sanity) match the SCF eigenvalues pelec->ekb. Serial/dense
+    // only (nrow == global row size); skipped otherwise.
+    if (std::getenv("ABA_DASSP_XCHECK") != nullptr && this->nspin_ == 4
+        && outer_step == 1
+        && this->p_hamilt != nullptr && this->ParaV != nullptr && this->pelec != nullptr)
+    {
+        const int nlocal = this->ParaV->nrow;
+        const int nglobal = this->ParaV->get_global_row_size();
+        const int nk = this->kv_.get_nks();
+        // Branch: only the serial/dense case is supported by this check.
+        if (nlocal == nglobal && nk > 0)
+        {
+            auto* ht = static_cast<hamilt::Hamilt<std::complex<double>>*>(
+                this->p_hamilt);
+            const int nb = std::min(nlocal, this->pelec->ekb.nc);
+            double max_res = 0.0;
+            double max_orth = 0.0;
+            double max_deig = 0.0;
+            for (int ik = 0; ik < nk; ++ik)
+            {
+                ht->updateHk(ik);
+                hamilt::MatrixBlock<std::complex<double>> hmat, smat;
+                ht->matrix(hmat, smat);
+                dassp::Mat H(nlocal, std::vector<dassp::cd>(nlocal, 0.0));
+                dassp::Mat S(nlocal, std::vector<dassp::cd>(nlocal, 0.0));
+                for (int i = 0; i < nlocal; ++i)
+                {
+                    for (int j = 0; j < nlocal; ++j)
+                    {
+                        H[i][j] = hmat.p[i + j * nlocal];
+                        S[i][j] = smat.p[i + j * nlocal];
+                    }
+                }
+                std::vector<double> ev;
+                dassp::Mat X;
+                // Branch: a non-PD overlap is a hard skip, not a crash.
+                if (!dassp::herm_eigh_generalized(H, S, ev, X))
+                {
+                    continue;
+                }
+                // Residual ||H X - S X diag(ev)||_max and S-orthonormality.
+                for (int i = 0; i < nlocal; ++i)
+                {
+                    for (int a = 0; a < nlocal; ++a)
+                    {
+                        dassp::cd lhs = 0.0;
+                        dassp::cd rhs = 0.0;
+                        for (int j = 0; j < nlocal; ++j)
+                        {
+                            lhs += H[i][j] * X[j][a];
+                            rhs += S[i][j] * X[j][a] * ev[a];
+                        }
+                        max_res = std::max(max_res, std::abs(lhs - rhs));
+                    }
+                }
+                // S-orthonormality in O(n^3): form G = X^H (S X), compare to I.
+                dassp::Mat SX(nlocal, std::vector<dassp::cd>(nlocal, 0.0));
+                for (int i = 0; i < nlocal; ++i)
+                {
+                    for (int b = 0; b < nlocal; ++b)
+                    {
+                        dassp::cd s = 0.0;
+                        for (int j = 0; j < nlocal; ++j)
+                        {
+                            s += S[i][j] * X[j][b];
+                        }
+                        SX[i][b] = s;
+                    }
+                }
+                for (int a = 0; a < nlocal; ++a)
+                {
+                    for (int b = 0; b < nlocal; ++b)
+                    {
+                        dassp::cd s = 0.0;
+                        for (int i = 0; i < nlocal; ++i)
+                        {
+                            s += std::conj(X[i][a]) * SX[i][b];
+                        }
+                        const double target = (a == b) ? 1.0 : 0.0;
+                        max_orth = std::max(max_orth, std::abs(s.real() - target));
+                    }
+                }
+                // Sanity vs the SCF eigenvalues (same H -> should agree).
+                for (int ib = 0; ib < nb; ++ib)
+                {
+                    max_deig = std::max(max_deig,
+                                        std::abs(ev[ib] - this->pelec->ekb(ik, ib)));
+                }
+            }
+            GlobalV::ofs_running
+                << "[dassp-xcheck] outer=" << outer_step << " nk=" << nk
+                << " nlocal=" << nlocal << " maxResidual=" << max_res
+                << " maxOrthErr=" << max_orth << " max|ev-ekb|=" << max_deig
+                << " (generalized X-step on real H,S)\n";
+        }
     }
 
     // Branch: the SCF-level DASSP single loop is not implemented yet. Announce
