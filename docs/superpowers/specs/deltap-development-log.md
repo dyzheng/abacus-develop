@@ -8711,3 +8711,12 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 文件：`dassp_loop.cpp`（+run_alm_scf_step）、`spin_constrain.h`、`template_helpers.cpp`、
   `input_parameter.h`、`read_input_item_other.cpp`、`esolver_ks_lcao.cpp`、
   `tests/17_DS_DFTU/alm_fe2_s4`、`2026-12-08-dassp-alm-single-loop.md`、本日志。
+
+## 2026-12-08 (S6.125): ALM 自适应 k 尝试——逐迭代 secant 失稳（回退固定 k）
+
+- 尝试 `k=κ/|dQ/dλ|`（逐迭代差商估 χ）+ 阻尼：κ=0.5/0.2 发散，κ=0.1 振荡不收敛
+  （|M| 5–19，ETOT −6777.79/−6122/−6066）。根因：SCF 反馈下差商估 χ 噪声/符号翻动 → 过冲。
+- 回退固定 k=0.05（`81ee8ce19`，稳定，ETOT 与 BFGS Δ≤1.3e-3 eV）。
+- 结论：可靠自适应需专门 probe 测 χ + 信赖域（`mu_solver` 范式），或在外层 SCF 收敛帧更新 μ/k，
+  而非每 SCF 迭代 secant。
+- 文件：本日志、`2026-12-08-dassp-alm-single-loop.md` §6（代码已回退）。
