@@ -8583,3 +8583,10 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 验证：分子 H₂O `--images 0` = 1.9454 D（回归）；水盒 images=0 3.7197 D、images=1 3.688 D（闭合精确，
   残差 0.018）；逐分子（images=1）均值 1.971 D，与 C++ in-code 1.970 D 一致。
 - 文件：`tools/mbis_polarization.py`、`2026-12-09-mbis-basin-dipole-minimage-periodic.md` §6、本日志。
+
+## 2026-12-09 (S6.117): 跨周期边界 H2O 验证 min-image + --unwrap（周期性正确）
+
+- 同水分子胞心 vs 跨 x=0 边界（10 Å）：胞心 |D|=1.9492 D；跨边界 `--images 0`=113.9（错，直接位移）、
+  `images 1` 原始胞和=21.58（分支相关）、`images 1 --unwrap`=**1.9493**（与胞心一致）。
+- 结论：min-image p_A 正确；分子和 `ΣqR` 跨边界分支相关，需按分子解卷绕。新增 `--unwrap`（单分子盒）。
+- 文件：`tools/mbis_polarization.py`、`2026-12-09-mbis-basin-dipole-minimage-periodic.md` §7、本日志。

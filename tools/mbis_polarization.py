@@ -57,7 +57,8 @@ def _pro(Ni, zi, r):
 
 
 def mbis_partition(rho, R, Zv, X, Y, Z, dV, damp=0.5, maxit=300, tol=1e-8,
-                   symmetrize=False, images=0, cell=None, origin=None):
+                   symmetrize=False, images=0, cell=None, origin=None,
+                   unwrap=False):
     """Run the MBIS fixed point and return the polarization decomposition."""
     R = [np.asarray(x, dtype=float) for x in R]
     Zv = [float(z) for z in Zv]
@@ -106,6 +107,17 @@ def mbis_partition(rho, R, Zv, X, Y, Z, dV, damp=0.5, maxit=300, tol=1e-8,
     S = sum(pro)
     valid = S > 1e-30
     sum_w = np.zeros_like(S)
+    # Unwrap atoms into a common image (nearest to atom 0) so the molecular
+    # dipole is translation-invariant for a single-molecule periodic cube.
+    # p_A is min-image invariant, so only the q_A*R_A monopole part needs it.
+    Rpos = list(R)
+    if unwrap and images >= 1 and cell is not None:
+        R0 = R[0]
+        Rpos = []
+        for i in range(nat):
+            fi = np.linalg.solve(cell.T, R[i] - R0)   # fractional displacement
+            fi -= np.round(fi)
+            Rpos.append(R0 + cell.T @ fi)
     Nfin, p, D_atoms = [], [], []
     for i in range(nat):
         w = np.where(valid, pro[i] / S, 0.0)
@@ -118,7 +130,7 @@ def mbis_partition(rho, R, Zv, X, Y, Z, dV, damp=0.5, maxit=300, tol=1e-8,
                             (dvec[..., 1] * rhoA).sum(),
                             (dvec[..., 2] * rhoA).sum()])
         p.append(pi)
-        D_atoms.append((Zv[i] - Ni) * R[i] - pi)
+        D_atoms.append((Zv[i] - Ni) * Rpos[i] - pi)
     pou = float(np.max(np.abs(sum_w[valid] - 1.0))) if np.any(valid) else 0.0
     unassigned = float(rho[~valid].sum() * dV) if np.any(~valid) else 0.0
     nelec = float(rho.sum() * dV)
@@ -134,7 +146,7 @@ def mbis_partition(rho, R, Zv, X, Y, Z, dV, damp=0.5, maxit=300, tol=1e-8,
         "identity_residual": float(np.linalg.norm(D_part - D_direct)),
         "pou_maxdev": pou, "unassigned_electrons": unassigned,
         "sum_N": float(sum(Nfin)), "nelec": nelec, "iterations": iters,
-        "dN": float(dN), "images": images,
+        "dN": float(dN), "images": images, "R_report": Rpos,
     }
 
 
@@ -142,7 +154,7 @@ def _fmt_vec(v):
     return "[" + " ".join("%+.6e" % x for x in v) + "]"
 
 
-def build_report(cube, dv, n, part, R, Zv, volume, unit, images):
+def build_report(cube, dv, n, part, Zv, volume, unit, images):
     scale = DEBYE_PER_EBOHR if unit == "debye" else 1.0
     unit_label = "Debye" if unit == "debye" else "e*bohr"
     D = part["D_part"]
@@ -162,14 +174,15 @@ def build_report(cube, dv, n, part, R, Zv, volume, unit, images):
     lines.append("%4s %6s %12s %12s %10s %40s %40s %12s %12s"
                  % ("iat", "Zv", "N_A", "q_A", "|R|", "p_a(x,y,z)",
                     "D_a(x,y,z)", "|D_A|", "|P_A|"))
-    for i in range(len(R)):
+    Rrep = part["R_report"]
+    for i in range(len(Rrep)):
         q = Zv[i] - part["N"][i]
         Da = part["D_atoms"][i]
         Pa = Da / volume
         lines.append(
             "%4d %6.2f %12.6f %12.6f %10.4f [%+.4e %+.4e %+.4e] "
             "[%+.4e %+.4e %+.4e] %12.4e %12.4e"
-            % (i, Zv[i], part["N"][i], q, np.linalg.norm(R[i]),
+            % (i, Zv[i], part["N"][i], q, np.linalg.norm(Rrep[i]),
                part["p"][i][0] * scale, part["p"][i][1] * scale,
                part["p"][i][2] * scale,
                Da[0] * scale, Da[1] * scale, Da[2] * scale,
@@ -196,6 +209,8 @@ def main(argv=None):
     ap.add_argument("--json", dest="json_out", default=None)
     ap.add_argument("--images", type=int, default=0,
                     help="0=direct (non-periodic); >=1=periodic minimum image")
+    ap.add_argument("--unwrap", action="store_true",
+                    help="unwrap atoms to a common image (single-molecule cubes) so the molecular dipole is translation-invariant")
     ap.add_argument("--maxit", type=int, default=300)
     ap.add_argument("--damp", type=float, default=0.5)
     ap.add_argument("--tol", type=float, default=1e-8)
@@ -221,8 +236,8 @@ def main(argv=None):
     cell = np.asarray(n, dtype=float)[:, None] * dv_cell if a.images >= 1 else None
     part = mbis_partition(rho, R, Zv, X, Y, Z, dV, damp=a.damp,
                           maxit=a.maxit, tol=a.tol, symmetrize=a.symmetrize,
-                          images=a.images, cell=cell, origin=origin)
-    print(build_report(a.cube, dV, n, part, R, Zv, volume, a.unit, a.images))
+                          images=a.images, cell=cell, origin=origin, unwrap=a.unwrap)
+    print(build_report(a.cube, dV, n, part, Zv, volume, a.unit, a.images))
 
     warnings = []
     if abs(part["nelec"] - sum(Zv)) > 1e-4:
@@ -247,7 +262,7 @@ def main(argv=None):
         payload = {
             "cube": a.cube,
             "units": {"dipole": "e*bohr", "polarization": "e/bohr^2"},
-            "images": int(a.images),
+            "images": int(a.images), "unwrap": bool(a.unwrap),
             "grid": [int(x) for x in n], "dv": dV, "volume": volume,
             "nelec": part["nelec"], "sum_N": part["sum_N"],
             "sum_N_minus_nelec": part["sum_N"] - part["nelec"],
