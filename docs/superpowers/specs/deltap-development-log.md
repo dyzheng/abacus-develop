@@ -8698,3 +8698,16 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 处置：撤回 v2，恢复 v1（简单仿射投影，物理有界 ETOT≈−6777.82，gated）；默认 dassp 稳定
   BFGS 回退，无回归。Bcc-Fe₂ on-site Gram 良态，DASSP 结构优势不在本问题触发。
 - 文件：`dassp_loop.cpp`（v2 撤回）、本文档 §11、本日志。
+
+## 2026-12-08 (S6.124): DASSP 约束单环工程化替代——ALM 单环（sc_lambda_strategy=alm）
+
+- 落地 ALM 单环：每 SCF 迭代注入 `v_con=Σ[μ+k(Q−t)]W`、`μ+=(k/1+k)(Q−t)`、`update_lambda()`、SCF 照常 solve；
+  新增 `sc_lambda_strategy=alm` + INPUT `sc_alm_k`（默认 0.05）。complex<double> 特化 + double no-op。
+- Bcc-Fe₂ `27_LCAO_DS_S4_Z`（非共线，目标 ±2.0）：k=0.05 maxres 2→0.52→0.065→~0.01–0.09（振荡），
+  `ETOT=-6777.6998/-6777.7019`（BFGS `-6777.7010`，Δ≤1.3e-3 eV），绝对磁矩 4.18（每原子 ~2.09）；
+  k=0.15 平台，k=1 发散。结论：ALM 单环**可行、能量与 BFGS 一致到 ~1e-3 eV**，但固定 k 不收紧到 sc_thr。
+- 这是"DASSP 单环目标"的工程化实现（度量交给 SCF 混合），规避 S6.123 的 Fock↔密度度量失配。
+- 下一步：χ 自适应 k（复用 mu_solver secant/信赖域）收紧力矩；与 BFGS 对照效率；扩 28/26 与 nspin=2。
+- 文件：`dassp_loop.cpp`（+run_alm_scf_step）、`spin_constrain.h`、`template_helpers.cpp`、
+  `input_parameter.h`、`read_input_item_other.cpp`、`esolver_ks_lcao.cpp`、
+  `tests/17_DS_DFTU/alm_fe2_s4`、`2026-12-08-dassp-alm-single-loop.md`、本日志。

@@ -529,4 +529,95 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_density_step(
     this->dm_->cal_DMR();
 }
 
+
+/// @brief Augmented-Lagrangian single-loop constraint step (TK=complex<double>).
+/// Injects v_con = sum_a [mu_a + k(Q_a - t_a)] W_a each SCF iteration and
+/// advances the outer multiplier mu_a += k(Q_a - t_a). The SCF's own mixing
+/// supplies the density-response metric, so no nested lambda loop is needed.
+template <>
+void spinconstrain::SpinConstrain<std::complex<double>>::run_alm_scf_step(int iter)
+{
+    ModuleBase::TITLE("module_deltaspin", "run_alm_scf_step");
+    const int nat = this->get_nat();
+    // Branch: seed the outer multiplier on the first call of a run.
+    if (!this->alm_initialized_)
+    {
+        this->alm_mu_.assign(nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+        this->alm_initialized_ = true;
+    }
+    // Moments from the current (previous-iteration) density matrix.
+    this->cal_mi_lcao(iter);
+    // Penalty gain k (Ry/uB) with experiment override; damped injection
+    // fraction kd = k/(1+k) keeps the feedback inside the SCF mixing radius.
+    double k0 = PARAM.inp.sc_alm_k;
+    if (const char* e = std::getenv("ABA_ALM_K"))
+    {
+        k0 = std::atof(e);
+    }
+    // Branch: guard a non-positive penalty -> no constraint feedback.
+    if (k0 <= 0.0)
+    {
+        return;
+    }
+    const double kd = k0 / (1.0 + k0);
+    double maxres = 0.0;
+    for (int iat = 0; iat < nat; ++iat)
+    {
+        // Branch: skip atoms the constraint list does not cover.
+        if (iat >= static_cast<int>(this->constrain_.size()))
+        {
+            continue;
+        }
+        const auto cr = this->constrain_[iat];
+        const auto q = this->Mi_[iat];
+        const auto t = this->target_mag_[iat];
+        ModuleBase::Vector3<double> d(0.0, 0.0, 0.0);
+        // Branch: only the constrained spin components receive a penalty term.
+        if (cr.x)
+        {
+            d.x = kd * (q.x - t.x);
+            maxres = std::max(maxres, std::abs(q.x - t.x));
+        }
+        if (cr.y)
+        {
+            d.y = kd * (q.y - t.y);
+            maxres = std::max(maxres, std::abs(q.y - t.y));
+        }
+        if (cr.z)
+        {
+            d.z = kd * (q.z - t.z);
+            maxres = std::max(maxres, std::abs(q.z - t.z));
+        }
+        // Outer dual update: mu <- mu + kd*r (== injected v_con coefficient).
+        this->alm_mu_[iat] = this->alm_mu_[iat] + d;
+        this->lambda_[iat] = this->alm_mu_[iat];
+    }
+    // Apply the updated constraint potential to the DeltaSpin operator; the SCF
+    // solve below then feels v_con and converges the constrained density.
+    this->set_lambda(this->lambda_);
+    // Branch: flag the operator so the upcoming H build re-applies lambda.
+    if (this->p_operator != nullptr)
+    {
+        if (this->nspin_ == 4)
+        {
+            static_cast<hamilt::DeltaSpin<hamilt::OperatorLCAO<
+                std::complex<double>, std::complex<double>>>*>(this->p_operator)
+                ->update_lambda();
+        }
+        else if (this->nspin_ == 2)
+        {
+            static_cast<hamilt::DeltaSpin<hamilt::OperatorLCAO<
+                std::complex<double>, double>>*>(this->p_operator)
+                ->update_lambda();
+        }
+    }
+    // Branch: the moment target is met -> flag convergence for the esolver.
+    if (!this->mag_converged() && maxres < this->sc_thr_)
+    {
+        this->set_mag_converged(true);
+    }
+    GlobalV::ofs_running << "[dassp-alm] iter=" << iter << " maxres=" << maxres
+                         << " k=" << k0 << "\n";
+}
+
 #endif // __LCAO

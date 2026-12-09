@@ -840,6 +840,15 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
             // else: experimental real single loop -- the solve runs below and
             // the Y-step is applied after it (not skipped).
         }
+        else if (PARAM.inp.sc_lambda_strategy == "alm")
+        {
+            // Branch: ALM single loop -- inject v_con = mu + k(Q-t) into the
+            // DeltaSpin operator, advance the outer multiplier mu, and let the
+            // normal SCF solve below run under the constraint potential (no
+            // skip_solve). The SCF mixing supplies the density-response metric.
+            sc.set_drho(this->drho);
+            sc.run_alm_scf_step(iter);
+        }
         else if (PARAM.inp.sc_lambda_strategy == "linear_scan")
         {
             sc.set_drho(this->drho);

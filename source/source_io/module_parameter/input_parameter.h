@@ -611,6 +611,9 @@ struct Input_para
     double dassp_delta = 1e-10;     ///< ADMM damping delta
     double dassp_tau = 0.2;         ///< ADMM dual step tau
     int dassp_max_iter = 100;       ///< max DASSP outer iterations per SCF run
+    // ALM single-loop penalty gain (sc_lambda_strategy=alm), Ry/uB. 0.05 is a
+    // stable value for Bcc-Fe2; larger k stiffens the in-SCF feedback.
+    double sc_alm_k = 0.05;         ///< ALM single-loop penalty gain k (Ry/uB)
     bool sc_direction_only = false; ///< only optimize the direction of magnetization
     // linear_scan parameters
     double sc_scan_lambda_start = 0.0;  ///< start value for lambda scan (eV/uB)

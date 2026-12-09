@@ -329,6 +329,19 @@ public:
   void run_dassp_density_step();
 
   /**
+   * @brief Augmented-Lagrangian single-loop constraint step (experimental).
+   *
+   * @details sc_lambda_strategy=alm: each SCF iteration injects the constraint
+   * potential v_con = sum_a [ mu_a + k (Q_a - t_a) ] W_a into the DeltaSpin
+   * operator (lambda_), and advances the outer multiplier mu_a += k(Q_a - t_a).
+   * This folds the constraint into the SCF (the SCF's own charge mixing supplies
+   * the density-response metric), so no nested lambda loop is needed. k is a
+   * penalty gain (Ry/uB); convergence drives Q_a -> t_a while the SCF converges
+   * the constrained density. Reuses lambda_/Mi_/target_mag_/constrain_.
+   */
+  void run_alm_scf_step(int iter);
+
+  /**
    * @brief Alternative mode: sweep lambda values linearly for energy landscape mapping.
    *
    * @details Used for debugging or plotting E(lambda) curves. Scans from
@@ -915,6 +928,9 @@ public:
     std::vector<ModuleBase::Vector3<double>> target_mag_; ///< Target magnetic moments (uB) per atom
     std::vector<ModuleBase::Vector3<double>> Mi_; ///< Current computed magnetic moments (uB) per atom
     std::vector<std::string> atomLabels_; ///< Human-readable labels: "Fe_0", "Fe_1", etc.
+    // Augmented-Lagrangian single-loop state (sc_lambda_strategy=alm).
+    std::vector<ModuleBase::Vector3<double>> alm_mu_; ///< Outer ALM multiplier (Ry/uB) per atom
+    bool alm_initialized_ = false; ///< Whether alm_mu_ was seeded for this run
     double escon_ = 0.0; ///< Cached constraint energy from last cal_escon() call (Ry)
     int nspin_ = 0; ///< Spin type: 2=collinear, 4=non-collinear
     int npol_ = 1; ///< Number of spinor components: 1 for nspin=2, 2 for nspin=4

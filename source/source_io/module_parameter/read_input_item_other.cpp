@@ -235,11 +235,15 @@ When false (default), both the direction and magnitude of the magnetic moment ar
         item.check_value = [](const Input_Item& item, const Parameter& para) {
             // Branch: accept the three known strategies; anything else is a
             // loud input error (never silently fall through to bfgs).
+            // Branch: accept the known strategies (bfgs default, linear_scan,
+            // dassp experimental, alm augmented-Lagrangian single loop).
             if (para.input.sc_lambda_strategy != "bfgs"
                 && para.input.sc_lambda_strategy != "linear_scan"
-                && para.input.sc_lambda_strategy != "dassp")
+                && para.input.sc_lambda_strategy != "dassp"
+                && para.input.sc_lambda_strategy != "alm")
             {
-                ModuleBase::WARNING_QUIT("ReadInput", "sc_lambda_strategy must be bfgs, linear_scan or dassp");
+                ModuleBase::WARNING_QUIT("ReadInput",
+                    "sc_lambda_strategy must be bfgs, linear_scan, dassp or alm");
             }
         };
         this->add_item(item);
@@ -295,6 +299,24 @@ When false (default), both the direction and magnitude of the magnetic moment ar
         item.unit = "";
         item.availability = "sc_lambda_strategy is dassp";
         read_sync_int(input.dassp_max_iter);
+        this->add_item(item);
+    }
+    // Branch: ALM single-loop penalty gain (sc_lambda_strategy=alm only).
+    {
+        Input_Item item("sc_alm_k");
+        item.annotation = "ALM single-loop penalty gain k (Ry/uB)";
+        item.category = "Spin-Constrained DFT";
+        item.type = "Real";
+        item.description = "Penalty gain k (Ry/uB) for the augmented-Lagrangian "
+                           "single loop (sc_lambda_strategy=alm). Each SCF "
+                           "iteration injects v_con = mu + k(Q-t) and advances mu; "
+                           "0.05 is stable for Bcc-Fe2, larger k stiffens the "
+                           "in-SCF feedback (may plateau or diverge). Ignored "
+                           "otherwise.";
+        item.default_value = "0.05";
+        item.unit = "Ry/uB";
+        item.availability = "sc_lambda_strategy is alm";
+        read_sync_double(input.sc_alm_k);
         this->add_item(item);
     }
     {
