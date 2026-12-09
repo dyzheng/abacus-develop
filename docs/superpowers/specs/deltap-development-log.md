@@ -8755,3 +8755,12 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 结论：逐 SCF 对偶在"移动 H"上原理不可靠（结构性，非可修 bug）；可靠位置=固定 H 内层 λ 优化（现有 BFGS）。
   "ALM 加速"正确做法=在 run_lambda_loop 内层（固定 H）叠罚项，尚未做。
 - 回退稳定 ALM（81ee8ce19）。文件：本日志、`2026-12-08-dassp-alm-single-loop.md` §9。
+
+## 2026-12-08 (S6.130): ALM 罚项加速之"固定-H 内层"尝试——污染 lambda_save 差量发散（回退）
+
+- 在内层 run_lambda_loop 给 λ 叠加罚项 k(spin−target)（opt-in ABA_BFGS_PEN_K）：pen=0 基线正常
+  （ETOT −6777.7011，|M|4.18）；pen=0.3/0.6 **发散**（|M|→32/28.96，超时）。
+- 根因：直接改 this->lambda_ 污染 cal_mw 的增量 lambda_save 差量 → 罚项每内步累积重复施加 → 正反馈。
+  正确做法需 DeltaSpin 算子级"绝对罚项通道"（更深，风险高）。
+- 处置：回退（默认 BFGS 不变）。结论：ALM 罚项加速在现有钩子均不可行；良态 on-site 约束用 BFGS 即可。
+- 全部方案实现层失败模式已汇总于 `2026-12-08-dassp-alm-single-loop.md` §10。
