@@ -8562,3 +8562,16 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 已知：逐原子 `D_A` 原点相关（大数相消），只有总和物理；v1 不含自旋/周期/Berry。
 - 文件：`tools/mbis_polarization.py`、`tools/test_mbis_polarization.py`、
   设计/测试文档、本日志。
+
+## 2026-12-09 (S6.115): MBIS 逐原子偶极周期 min-image 修正
+
+- 修正 `WeightGrid::basin_dipole_report`：逐原子 `p_A` 的位移 `r−R_A` 改用周期最小像
+  `min_image_displacement(taud[iat], grid_fraction(ir))`（原为直接位移，周期体系错误）。
+  报告标题改为 "minimum-image displacement" 并注明周期/Berry 语义。
+- 单测（weight_grid/constraint_io，含 MbisBasinDipoleClosure/MbisAtomDipolePlumbing）：2/2 PASSED（非回归）。
+- 周期水盒（4 H₂O，10 Å）：`images=0` sum_N=31.9977（缺 2.3e-3）、identity 0.036；
+  `images=1` **sum_N=32.0000（5e-13）、identity 0.018**；ETOT 不变（−1926.8410，观测）。
+  逐分子偶极（images=1,min-image）均值 **1.970 D** vs 气相 **1.945 D**（~+1.3%）。
+- 结论：`images`（参数）+ min-image（代码）使 MBIS 逐原子/逐分子偶极周期正确；绝对胞偶极仍需 Berry。
+- 文件：`weight_grid.cpp`、`constraint_loop.cpp`、
+  `2026-12-09-mbis-basin-dipole-minimage-periodic.md`、本日志。

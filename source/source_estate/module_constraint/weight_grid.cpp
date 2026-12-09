@@ -1540,6 +1540,11 @@ bool WeightGrid::basin_dipole_report(const std::vector<double>& rho_total,
             continue;
         }
         const ModuleBase::Vector3<double> rpos = grid_position(ir);
+        // Periodic-correct displacement uses the minimum image of the grid
+        // point relative to each atom (r - R_A wrapped into the nearest cell).
+        // taud holds the atom fractional coordinates. For a non-periodic
+        // molecule in vacuum this reduces to the direct displacement.
+        const ModuleBase::Vector3<double> rfrac = grid_fraction(ir);
         const double c0 = rho * dV;
         nelec_local += c0;
         rho_r_local += c0 * rpos;
@@ -1553,7 +1558,10 @@ bool WeightGrid::basin_dipole_report(const std::vector<double>& rho_total,
             }
             const double c = w * c0;
             N_local[iat] += c;
-            const ModuleBase::Vector3<double> d = rpos - Rcart[iat];
+            // Branch: minimum-image displacement (periodic); equals the direct
+            // r - R_A for an isolated/non-wrapping grid point.
+            const ModuleBase::Vector3<double> d
+                = min_image_displacement(taud[iat], rfrac);
             p_local[static_cast<std::size_t>(iat) * 3 + 0] += c * d.x;
             p_local[static_cast<std::size_t>(iat) * 3 + 1] += c * d.y;
             p_local[static_cast<std::size_t>(iat) * 3 + 2] += c * d.z;

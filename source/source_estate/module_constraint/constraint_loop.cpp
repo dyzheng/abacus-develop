@@ -1529,7 +1529,12 @@ void ConstraintLoop::print_mbis_atom_dipole_report() const
     const auto& r = mbis_atom_dipole_;
     GlobalV::ofs_running
         << "[constraint] MBIS atom-dipole report "
-           "(frame=molecular, direct displacement)\n";
+           "(frame=molecular, minimum-image displacement)\n";
+    // p_A uses the periodic minimum-image displacement r-R_A (equals the direct
+    // displacement for an isolated/non-wrapping grid point); D_A is the basin
+    // dipole, origin-dependent (only a neutral molecule's sum or the cell total
+    // is physical). For a periodic cell the D_part vs D_direct identity
+    // residual reflects the Berry-phase periodicity (not an integration error).
     // diff = sum_N - Ne; unassigned electrons are the cutoff-truncated part
     // that belongs to no basin (positive when a radial cutoff is in effect).
     GlobalV::ofs_running << "  Ne=" << r.nelec << "  sum_N=" << r.sum_N
