@@ -8746,3 +8746,12 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 根因：约束型 SCF 的 drho 本就不收敛到小值（NOT CONVERGED 怪癖），单环 ALM 无可判定"收敛帧"。
 - 结论：方案 2 在此架构无效；稳定可用=固定 k 逐迭代 ALM（81ee8ce19）；收紧需两层 BFGS。
 - 回退固定 k 逐迭代版。文件：本日志、`2026-12-08-dassp-alm-single-loop.md` §8（代码已回退）。
+
+## 2026-12-08 (S6.129): 方案 2 正确重做——定位 lagged-Q 实现 bug，揭示移动-H 根本障碍
+
+- 纠正 lagged Q（cal_mi_lcao→受控控制 cal_mw_from_lambda）：min maxres 0.05→**~4e-4**（k=0.03），ETOT −6777.7020（Δ1e-3）——证明 lagged-Q 确为假阴性来源。
+- 但 controlled-Q+rollback 仍失败（kd 塌 1e-4，卡 0.19）；根因：每 SCF 迭代的 cal_mw 用的 H 由上一密度构造、
+  迭代间密度变 → Q 测于不同 H，跨迭代残差本质含噪；干净 Q(λ) 只在**固定 H**内（内层 run_lambda_loop）。
+- 结论：逐 SCF 对偶在"移动 H"上原理不可靠（结构性，非可修 bug）；可靠位置=固定 H 内层 λ 优化（现有 BFGS）。
+  "ALM 加速"正确做法=在 run_lambda_loop 内层（固定 H）叠罚项，尚未做。
+- 回退稳定 ALM（81ee8ce19）。文件：本日志、`2026-12-08-dassp-alm-single-loop.md` §9。
