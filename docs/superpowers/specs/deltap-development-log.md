@@ -8764,3 +8764,13 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
   正确做法需 DeltaSpin 算子级"绝对罚项通道"（更深，风险高）。
 - 处置：回退（默认 BFGS 不变）。结论：ALM 罚项加速在现有钩子均不可行；良态 on-site 约束用 BFGS 即可。
 - 全部方案实现层失败模式已汇总于 `2026-12-08-dassp-alm-single-loop.md` §10。
+
+## 2026-12-08 (S6.131): DASSP 求解器替代——收尾，完整算法探索文档（最终版）
+
+- 新增权威长篇文档 `2026-12-08-dassp-algorithm-exploration-final.md`：公式（约束DFT/DeltaSpin、DASSP 三步
+  ADMM、广义本征、秩揭示、ALM/χ/damping/BB）、实现细节（文件/API/自旋子布局/分派/INPUT）、已验证构件
+  （真实非共线 Bcc-Fe₂ 数据）、全部 10 项尝试与负结果表、实现层失败模式与根因（量纲/度量、移动 H、滞后 Q、
+  λ 差量污染）、最终结论与推荐、复现命令、关联文档与提交。
+- 最终结论：忠实密度单环不可行；ALM 固定 k=0.05 单环可行（能量 Δ≤1.3e-3 eV）；逐 SCF 自适应/内层罚项
+  均不成立（结构性/实现性）；良态 on-site 约束用 BFGS 即可。
+- 本会话 DASSP 探索收尾。文件：`2026-12-08-dassp-algorithm-exploration-final.md`、本日志。

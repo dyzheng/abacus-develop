@@ -23,6 +23,11 @@
 > 本轮记录 `2026-12-08-dassp-round1-core-and-skeleton.md`。核心 `dassp_solver.h`
 > 经 `tools/dassp_solver_test.cpp` 7 组全 PASS 并与原型逐值对齐；LCAO 单环需 SCF 级重构，
 > 本轮仅骨架（`sc_lambda_strategy=dassp` 默认关、告警回退 BFGS）。
+>
+> **DASSP 求解器替代——最终完整算法探索文档（2026-12-08）**：
+> `2026-12-08-dassp-algorithm-exploration-final.md`（公式/实现/全部负结果/根因/结论）。
+> 结论：忠实密度单环不可行；ALM 固定 k=0.05 单环可行（ΔETOT≤1.3e-3 eV）；逐 SCF 自适应/内层罚项不成立；
+> 良态 on-site 约束用 BFGS 即可。
 
 
 ## 2026-11-18 固定 μ / 带电约束验证（补充）
