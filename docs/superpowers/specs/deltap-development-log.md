@@ -8575,3 +8575,11 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 结论：`images`（参数）+ min-image（代码）使 MBIS 逐原子/逐分子偶极周期正确；绝对胞偶极仍需 Berry。
 - 文件：`weight_grid.cpp`、`constraint_loop.cpp`、
   `2026-12-09-mbis-basin-dipole-minimage-periodic.md`、本日志。
+
+## 2026-12-09 (S6.116): MBIS 极化 python 工具周期性版本（tools/mbis_polarization.py）
+
+- `mbis_polarization.py` 加 `--images`：periodic min-image（pro-density 距离 + p_A 位移）；预计算几何；
+  报告标注周期框架与 Berry 提示；JSON 加 images。修复 Cartesian/fractional 混用 bug（曾致偶极 ~34 D）。
+- 验证：分子 H₂O `--images 0` = 1.9454 D（回归）；水盒 images=0 3.7197 D、images=1 3.688 D（闭合精确，
+  残差 0.018）；逐分子（images=1）均值 1.971 D，与 C++ in-code 1.970 D 一致。
+- 文件：`tools/mbis_polarization.py`、`2026-12-09-mbis-basin-dipole-minimage-periodic.md` §6、本日志。

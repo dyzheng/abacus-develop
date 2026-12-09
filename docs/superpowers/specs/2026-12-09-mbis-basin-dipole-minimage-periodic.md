@@ -71,3 +71,24 @@ grep -A16 "atom-dipole report" OUT.*/running_scf.log
 cmake --build build --target MODULE_ESTATE_constraint_weight_grid MODULE_ESTATE_constraint_io
 ctest --test-dir build -R "constraint_weight_grid$|constraint_io$"
 ```
+
+---
+
+## 6. Python 脚本周期性版本（tools/mbis_polarization.py）
+
+- 新增 `--images {0,1}`：`--images>=1` 时，MBIS pro-density 距离与 basin 偶极位移 `r−R_A`
+  均用**周期最小像**（cell = N_i·voxel_i，Cartesian↔fractional 换算后 wrap 到 [-0.5,0.5)）；
+  `--images 0` 保持直接位移。修复了一处 Cartesian/fractional 混用的 bug（曾致偶极爆到 ~34 D）。
+- 几何（每原子的距离与位移向量）在 MBIS 迭代外**预计算一次**（distance 与 N、ζ 无关），加速且更清晰。
+- 报告：`volume` 行标注 "periodic minimum-image frame (images>=1)"；周期下提示
+  `D_part−D_direct` 差为 Berry/晶格相位，应比较**中性分子内求和**而非 `|D_cell|`。JSON 增加 `images` 字段。
+
+### 6.1 验证（与 C++ in-code 报告一致）
+| 用例 | 结果 |
+|---|---|
+| 分子 H₂O (67) `--images 0` | \|D\|=**1.9454 D**，残差 1.38e-14（回归保持） |
+| 水盒 (68) `--images 0` | \|D_cell\|=3.7197 D，闭合精确 |
+| 水盒 (68) `--images 1` | \|D_cell\|=**3.688 D**，闭合精确，残差 **0.018**（周期项），max\|p_A\|=0.233 |
+| 水盒逐分子（images=1） | 1.990 / 2.001 / 1.955 / 1.938 D（均值 **1.971**） |
+
+逐分子均值 1.971 D 与 C++ in-code 的 1.970 D 一致；均略高于气相 1.945 D（~+1.3%）。
