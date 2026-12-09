@@ -8721,6 +8721,15 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
   而非每 SCF 迭代 secant。
 - 文件：本日志、`2026-12-08-dassp-alm-single-loop.md` §6（代码已回退）。
 
+## 2026-12-08 (S6.127): DASSP 求解器替代——全部尝试结果汇总 + 转向
+
+- 新增权威汇总 `2026-12-08-dassp-solver-replacement-attempts-summary.md`：核心/骨架/诊断/ALM 全部尝试、
+  结果表、根因（① Fock↔密度量纲/度量失配使密度单环不可行；② 可观测量滞后使逐迭代自适应失稳；
+  ③ on-site Gram 良态使 DASSP 优势不触发）、可用资产、推荐。
+- 结论：可用稳定交付=固定 k=0.05 ALM（能量与 BFGS Δ≤1.3e-3 eV）；可靠收紧=SCF 收敛帧更新 μ（现有 BFGS λ）。
+- 转向：停止逐迭代自适应尝试；以现有 BFGS/λ 为可靠基线，ALM 罚项作为 SCF 加速（方案 2）或按用户指定。
+- 文件：`2026-12-08-dassp-solver-replacement-attempts-summary.md`、本日志。
+
 ## 2026-12-08 (S6.126): ALM 信赖域自适应尝试——逐迭代滞后失稳（回退固定 k）
 
 - 对偶 trust-region（残差降则接受放大 kd，否则回滚缩小）：maxres 降到 0.16 后回弹 0.47、kd 塌到 1e-4；
