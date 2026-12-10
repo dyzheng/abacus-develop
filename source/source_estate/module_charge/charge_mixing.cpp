@@ -54,6 +54,21 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
     this->mixing_dmr = mixing_dmr_in;
     this->omega = &omega_in;
     this->tpiba = &tpiba_in;
+
+    // Adaptive damping is a safety net for noncollinear meta-GGA when the
+    // magnetic channel is mixed aggressively or without magnetic Kerker.
+    const bool unsafe_mag_mixing = (this->mixing_beta_mag > 0.5
+                                    || PARAM.inp.mixing_gg0_mag < 0.1);
+    this->adaptive_damping = (PARAM.inp.nspin == 4
+                              && (XC_Functional::get_func_type() == 3
+                                  || XC_Functional::get_func_type() == 5)
+                              && unsafe_mag_mixing);
+    this->adaptive_base_beta = this->mixing_beta;
+    this->adaptive_base_beta_mag = this->mixing_beta_mag;
+    this->adaptive_beta_scale = 1.0;
+    this->adaptive_prev_residual = -1.0;
+    this->adaptive_good_steps = 0;
+
     // check the paramters
     if (this->mixing_beta > 1.0 || this->mixing_beta < 0.0)
     {
@@ -68,19 +83,19 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
         ModuleBase::WARNING_QUIT("Charge_Mixing", "You'd better set mixing_beta_mag >= 0.0!");
     }
     // Noncollinear meta-GGA is much more sensitive to the magnetic mixing than
-    // collinear GGA. The inherited defaults (beta_mag = 4*beta capped at 1.6,
-    // gg0_mag = 0) commonly produce magnetic limit cycles, so surface a clear
-    // recommendation before the SCF starts.
+    // collinear GGA. A2 evidence shows that the magnetization channel should
+    // NOT get the charge-style Kerker filter; with a small beta_mag and
+    // adaptive damping this is the fast path.
     if (PARAM.inp.nspin == 4
         && (XC_Functional::get_func_type() == 3 || XC_Functional::get_func_type() == 5)
-        && (this->mixing_beta_mag > 0.5 || PARAM.inp.mixing_gg0_mag < 0.1))
+        && (this->mixing_beta_mag > 0.5 || PARAM.inp.mixing_gg0_mag > 0.1))
     {
         const std::string warning =
             "\n WARNING: noncollinear meta-GGA SCF detected.\n"
             "   Recommended magnetic mixing: mixing_beta_mag ~ 0.1-0.2,\n"
-            "   mixing_gg0_mag ~ 1.0, mixing_ndim >= 16, mixing_tau 1.\n"
-            "   The inherited defaults (mixing_beta_mag ~ 4*beta, gg0_mag = 0)\n"
-            "   often cause magnetic limit cycles.\n";
+            "   mixing_gg0_mag = 0 (no charge-style Kerker on |m|),\n"
+            "   mixing_ndim >= 16, mixing_tau 1.\n"
+            "   Applying magnetic Kerker (gg0_mag > 0.1) is the slow path.\n";
         GlobalV::ofs_warning << warning;
         std::cout << warning;
     }
@@ -124,6 +139,52 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
     ModuleBase::GlobalFunc::OUT(GlobalV::ofs_running, "mixing_ndim", this->mixing_ndim);
 
     return;
+}
+
+void Charge_Mixing::adapt_mixing(const double residual)
+{
+    if (!this->adaptive_damping || residual <= 0.0)
+    {
+        return;
+    }
+
+    if (this->adaptive_prev_residual > 0.0)
+    {
+        // Branch A: residual grows -> halve the effective betas.
+        if (residual > 1.5 * this->adaptive_prev_residual)
+        {
+            this->adaptive_beta_scale = std::max(0.05, 0.5 * this->adaptive_beta_scale);
+            this->mixing_beta = this->adaptive_base_beta * this->adaptive_beta_scale;
+            this->mixing_beta_mag = this->adaptive_base_beta_mag * this->adaptive_beta_scale;
+            this->adaptive_good_steps = 0;
+            GlobalV::ofs_running << " WARNING: SCF residual increased from "
+                                 << this->adaptive_prev_residual << " to " << residual
+                                 << "; adaptive damping reduces mixing_beta to " << this->mixing_beta
+                                 << " and mixing_beta_mag to " << this->mixing_beta_mag << std::endl;
+        }
+        // Branch B: residual decreases well -> slowly restore the betas.
+        else if (residual < 0.7 * this->adaptive_prev_residual)
+        {
+            ++this->adaptive_good_steps;
+            if (this->adaptive_good_steps >= 2 && this->adaptive_beta_scale < 1.0)
+            {
+                this->adaptive_beta_scale = std::min(1.0, 1.1 * this->adaptive_beta_scale);
+                this->mixing_beta = this->adaptive_base_beta * this->adaptive_beta_scale;
+                this->mixing_beta_mag = this->adaptive_base_beta_mag * this->adaptive_beta_scale;
+                this->adaptive_good_steps = 0;
+                GlobalV::ofs_running << " adaptive damping increases mixing_beta to "
+                                     << this->mixing_beta << " and mixing_beta_mag to "
+                                     << this->mixing_beta_mag << std::endl;
+            }
+        }
+        else
+        {
+            // Branch C: plateau -> keep the current scale.
+            this->adaptive_good_steps = 0;
+        }
+    }
+
+    this->adaptive_prev_residual = residual;
 }
 
 void Charge_Mixing::init_mixing()

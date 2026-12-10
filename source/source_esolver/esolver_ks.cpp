@@ -235,6 +235,9 @@ void ESolver_KS::iter_finish(UnitCell& ucell, const int istep, int& iter, bool &
     }
 #endif
 
+    // Adaptive damping uses the raw output-input density residual before mixing.
+    this->p_chgmix->adapt_mixing(this->drho);
+
     module_charge::chgmixing_ks(iter, ucell, this->pelec, this->chr, this->p_chgmix, 
       this->pw_rhod->nrxx, this->drho, this->oscillate_esolver, conv_esolver, hsolver_error, 
       this->scf_thr, this->scf_ene_thr, converged_u, PARAM.inp);

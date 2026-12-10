@@ -113,6 +113,13 @@ class Charge_Mixing
     // while Exx is using them as well as some other places
     const std::string& get_mixing_mode() const {return mixing_mode;}
     double get_mixing_beta() const {return mixing_beta;}
+
+    /**
+     * @brief Adapt charge/magnetic mixing betas from the density residual.
+     * Only enabled for nspin=4 meta-GGA when the magnetic mixing is risky
+     * (large beta_mag or no magnetic Kerker).
+     */
+    void adapt_mixing(const double residual);
     int get_mixing_ndim() const {return mixing_ndim;}
     double get_mixing_gg0() const {return mixing_gg0;}
     Base_Mixing::Mixing* get_mixing() const {return mixing;}
@@ -147,6 +154,14 @@ class Charge_Mixing
     bool mixing_tau = false;             ///< whether to use tau mixing
     double mixing_gg0_mag = 0.0;         ///< mixing gg0 for Kerker screen for magnetism
     double mixing_gg0_min = 0.1;         ///< minimum kerker coefficient
+
+    // Adaptive damping state for noncollinear meta-GGA.
+    bool adaptive_damping = false;
+    double adaptive_base_beta = -1.0;
+    double adaptive_base_beta_mag = -1.0;
+    double adaptive_beta_scale = 1.0;
+    double adaptive_prev_residual = -1.0;
+    int adaptive_good_steps = 0;
     double mixing_angle = 0.0;           ///< mixing angle for nspin=4
     bool mixing_dmr = false;             ///< whether to mixing real space density matrix
     double* omega = nullptr;                  ///< omega for non-linear core correction
