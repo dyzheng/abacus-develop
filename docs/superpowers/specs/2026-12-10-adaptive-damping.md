@@ -35,3 +35,70 @@ Fe2 r2SCAN-L, ecut=30, KPT Gamma 1x1x2, nspin=4, A2 settings
   `FINAL_ETOT_IS -6395.0436720299 eV`, AMAG=6.4559.
 
 This confirms adaptive damping with the 0.25 floor is functional.
+
+## Algorithm details
+
+### Trigger
+
+Adaptive damping is enabled only when all of the following hold:
+
+- `nspin == 4` (noncollinear);
+- the XC functional is meta-GGA (`func_type == 3` or `5`);
+- `mixing_beta_mag > 0.5` or `mixing_gg0_mag < 0.1`.
+
+Thus the A2 setting `mixing_gg0_mag=0` enables it automatically. PBE and
+nspin=2 never enable it.
+
+### Residual
+
+`ESolver_KS::runner` calls `p_chgmix->adapt_mixing(drho)` before charge mixing.
+`drho` is the raw output-input density residual from `get_drho()`. It is not
+normalized, filtered, or replaced by DKIN. The first iteration only stores the
+value; it never changes beta on the first step.
+
+### Update rule
+
+Let `r_k` be the current residual, `r_{k-1}` the previous one, and `s_k` the
+adaptive scale (initial 1). The effective betas are
+
+```text
+beta_k     = beta_0     * s_k
+beta_mag,k = beta_mag_0 * s_k
+```
+
+For `k > 1`:
+
+```text
+if r_k > 1.5 * r_{k-1}:
+    s_k = max(0.25, 0.5 * s_{k-1})
+    beta_k     = beta_0     * s_k
+    beta_mag,k = beta_mag_0 * s_k
+    good_steps = 0
+
+elif r_k < 0.7 * r_{k-1}:
+    good_steps += 1
+    if good_steps >= 2 and s_k < 1:
+        s_k = min(1.0, 1.1 * s_k)
+        beta_k     = beta_0     * s_k
+        beta_mag,k = beta_mag_0 * s_k
+        good_steps = 0
+
+else:
+    good_steps = 0
+    # scale and betas unchanged
+
+r_{k-1} = r_k
+```
+
+The scale floor is 0.25: with `mixing_beta=0.2` and
+`mixing_beta_mag=0.1`, the minimum values are 0.05 and 0.025. The scale is
+restored by at most 10% after two consecutive >30% residual drops.
+
+### Side effects
+
+- If `mixing_beta` falls to `<= 0.1`, the existing `Kerker_screen_recip()`
+  returns early, so charge Kerker is effectively disabled.
+- The direct fields changed by this routine are `mixing_beta` and
+  `mixing_beta_mag`; there is no separate `mixing_beta_tau` in this branch.
+- `adaptive_prev_residual` is only the previous raw DRHO; no averaging,
+  smoothing, or DKIN coupling is performed.
