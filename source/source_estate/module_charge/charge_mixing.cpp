@@ -153,7 +153,7 @@ void Charge_Mixing::adapt_mixing(const double residual)
         // Branch A: residual grows -> halve the effective betas.
         if (residual > 1.5 * this->adaptive_prev_residual)
         {
-            this->adaptive_beta_scale = std::max(0.05, 0.5 * this->adaptive_beta_scale);
+            this->adaptive_beta_scale = std::max(0.25, 0.5 * this->adaptive_beta_scale);
             this->mixing_beta = this->adaptive_base_beta * this->adaptive_beta_scale;
             this->mixing_beta_mag = this->adaptive_base_beta_mag * this->adaptive_beta_scale;
             this->adaptive_good_steps = 0;
