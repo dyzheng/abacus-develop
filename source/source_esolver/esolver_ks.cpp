@@ -236,7 +236,12 @@ void ESolver_KS::iter_finish(UnitCell& ucell, const int istep, int& iter, bool &
 #endif
 
     // Adaptive damping uses the raw output-input density residual before mixing.
-    this->p_chgmix->adapt_mixing(this->drho);
+    double dkin = 0.0;
+    if (XC_Functional::get_ked_flag())
+    {
+        dkin = this->p_chgmix->get_dkin(&this->chr, PARAM.inp.nelec);
+    }
+    this->p_chgmix->adapt_mixing(this->drho, dkin);
 
     module_charge::chgmixing_ks(iter, ucell, this->pelec, this->chr, this->p_chgmix, 
       this->pw_rhod->nrxx, this->drho, this->oscillate_esolver, conv_esolver, hsolver_error, 
@@ -255,13 +260,6 @@ void ESolver_KS::iter_finish(UnitCell& ucell, const int istep, int& iter, bool &
     }
     this->pelec->f_en.etot_delta = this->pelec->f_en.etot - this->pelec->f_en.etot_old;
     this->pelec->f_en.etot_old = this->pelec->f_en.etot;
-
-    // 4) get meta-GGA related parameters
-    double dkin = 0.0; // for meta-GGA
-    if (XC_Functional::get_ked_flag())
-    {
-        dkin = p_chgmix->get_dkin(&this->chr, PARAM.inp.nelec);
-    }
 
     // Iter finish 
     ESolver_FP::iter_finish(ucell, istep, iter, conv_esolver);

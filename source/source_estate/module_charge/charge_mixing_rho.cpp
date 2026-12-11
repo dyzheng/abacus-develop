@@ -1,4 +1,6 @@
 #include "charge_mixing.h"
+
+#include <cstdlib>
 #include "source_io/module_parameter/parameter.h"
 #include "source_base/timer.h"
 #include "source_hamilt/module_xc/xc_functional.h"
@@ -282,11 +284,23 @@ void Charge_Mixing::mix_rho_recip(Charge* chr)
             divide_data(kin_g.data(), taugs_out, taughf_out);
         }
 
-        // Note: there is no kerker modification for tau because I'm not sure
-        // if we should have it. If necessary we can try it in the future.
-        this->mixing->push_data(this->tau_mdata, taugs_in, taugs_out, nullptr, false);
-
-        this->mixing->mix_data(this->tau_mdata, taugs_out);
+        if (std::getenv("ABACUS_TAU_LEGACY") != nullptr)
+        {
+            // A/B test path: legacy plain tau mixing without Kerker/DIIS.
+            this->mixing->push_data(this->tau_mdata, taugs_in, taugs_out, nullptr, false);
+            this->mixing->mix_data(this->tau_mdata, taugs_out);
+        }
+        else
+        {
+            // Independent tau Broyden/DIIS history and Kerker filter. Sharing the
+            // charge coefficients would mix a different residual space.
+            auto screen_tau = std::bind(&Charge_Mixing::Kerker_screen_recip_tau, this, std::placeholders::_1);
+            auto inner_product_tau
+                = std::bind(&Charge_Mixing::inner_product_recip_simple, this, std::placeholders::_1, std::placeholders::_2);
+            this->mixing_tau_obj->push_data(this->tau_mdata, taugs_in, taugs_out, screen_tau, true);
+            this->mixing_tau_obj->cal_coef(this->tau_mdata, inner_product_tau);
+            this->mixing_tau_obj->mix_data(this->tau_mdata, taugs_out);
+        }
 
         if ( PARAM.globalv.double_grid)
         {
@@ -507,11 +521,22 @@ void Charge_Mixing::mix_rho_real(Charge* chr)
     {
         taur_in = chr->kin_r_save[0];
         taur_out = chr->kin_r[0];
-        // Note: there is no kerker modification for tau because I'm not sure
-        // if we should have it. If necessary we can try it in the future.
-        this->mixing->push_data(this->tau_mdata, taur_in, taur_out, nullptr, false);
-
-        this->mixing->mix_data(this->tau_mdata, taur_out);
+        if (std::getenv("ABACUS_TAU_LEGACY") != nullptr)
+        {
+            // A/B test path: legacy plain tau mixing.
+            this->mixing->push_data(this->tau_mdata, taur_in, taur_out, nullptr, false);
+            this->mixing->mix_data(this->tau_mdata, taur_out);
+        }
+        else
+        {
+            // Independent tau Broyden/DIIS history and Kerker filter.
+            auto screen_tau = std::bind(&Charge_Mixing::Kerker_screen_real_tau, this, std::placeholders::_1);
+            auto inner_product_tau
+                = std::bind(&Charge_Mixing::inner_product_real, this, std::placeholders::_1, std::placeholders::_2);
+            this->mixing_tau_obj->push_data(this->tau_mdata, taur_in, taur_out, screen_tau, true);
+            this->mixing_tau_obj->cal_coef(this->tau_mdata, inner_product_tau);
+            this->mixing_tau_obj->mix_data(this->tau_mdata, taur_out);
+        }
     }
 
     ModuleBase::timer::end("Charge_Mixing", "mix_rho_real");

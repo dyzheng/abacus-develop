@@ -119,7 +119,7 @@ class Charge_Mixing
      * Only enabled for nspin=4 meta-GGA when the magnetic mixing is risky
      * (large beta_mag or no magnetic Kerker).
      */
-    void adapt_mixing(const double residual);
+    void adapt_mixing(const double residual, const double dkin = 0.0);
     int get_mixing_ndim() const {return mixing_ndim;}
     double get_mixing_gg0() const {return mixing_gg0;}
     Base_Mixing::Mixing* get_mixing() const {return mixing;}
@@ -138,6 +138,7 @@ class Charge_Mixing
     Base_Mixing::Mixing* mixing = nullptr; ///< Mixing object to mix charge density, kinetic energy density and compensation density
     Base_Mixing::Mixing_Data rho_mdata;    ///< Mixing data for charge density
     Base_Mixing::Mixing_Data tau_mdata;    ///< Mixing data for kinetic energy density
+    Base_Mixing::Mixing* mixing_tau_obj = nullptr; ///< Independent Broyden/DIIS history for tau
     Base_Mixing::Mixing_Data nhat_mdata;   ///< Mixing data for compensation density
     Base_Mixing::Mixing_Data dmr_mdata;    ///< Mixing data for real space density matrix
     Base_Mixing::Mixing_Data uom_mdata;    ///< Mixing data for DFT+U occupation matrix
@@ -162,6 +163,10 @@ class Charge_Mixing
     double adaptive_beta_scale = 1.0;
     double adaptive_prev_residual = -1.0;
     int adaptive_good_steps = 0;
+    double adaptive_base_beta_tau = -1.0;
+    double adaptive_beta_tau_scale = 1.0;
+    double adaptive_prev_dkin = -1.0;
+    int adaptive_tau_good_steps = 0;
     double mixing_angle = 0.0;           ///< mixing angle for nspin=4
     bool mixing_dmr = false;             ///< whether to mixing real space density matrix
     double* omega = nullptr;                  ///< omega for non-linear core correction
@@ -191,12 +196,14 @@ class Charge_Mixing
      * @param rhog charge density in reciprocal space
      */
     void Kerker_screen_recip(std::complex<double>* rhog);
+    void Kerker_screen_recip_tau(std::complex<double>* rhog);
 
     /**
      * @brief Kerker screen method for real space
      * @param rho charge density in real space
      */
     void Kerker_screen_real(double* rho);
+    void Kerker_screen_real_tau(double* rho);
 
     /**
      * @brief Inner product of two complex vectors

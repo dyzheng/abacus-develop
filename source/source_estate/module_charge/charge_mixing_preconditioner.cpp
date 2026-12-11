@@ -174,3 +174,61 @@ void Charge_Mixing::Kerker_screen_real(double* drhor)
     ModuleBase::timer::end("Charge_Mixing", "Kerker_screen_real");
     return;
 }
+
+void Charge_Mixing::Kerker_screen_recip_tau(std::complex<double>* drhog)
+{
+    ModuleBase::TITLE("Charge_Mixing", "Kerker_screen_recip_tau");
+    if (this->mixing_gg0 <= 0.0 || this->mixing_beta <= 0.1)
+    {
+        return;
+    }
+
+    ModuleBase::timer::start("Charge_Mixing", "Kerker_screen_recip_tau");
+    const int nspin = PARAM.inp.nspin;
+    const double gg0 = std::pow(this->mixing_gg0 * ModuleBase::BOHR_TO_A / *this->tpiba, 2);
+    const double gg0_amin = this->mixing_gg0_min / this->mixing_beta;
+
+    // All tau channels (trace and Pauli components) use the same charge-like
+    // Kerker filter; unlike |m|, tau has a long-wavelength mixing mode.
+    for (int is = 0; is < nspin; ++is)
+    {
+        const int base = is * this->rhopw->npw;
+        for (int ig = 0; ig < this->rhopw->npw; ++ig)
+        {
+            const double gg = this->rhopw->gg[ig];
+            const double filter_g = std::max(gg / (gg + gg0), gg0_amin);
+            drhog[base + ig] *= filter_g;
+        }
+    }
+    ModuleBase::timer::end("Charge_Mixing", "Kerker_screen_recip_tau");
+}
+
+void Charge_Mixing::Kerker_screen_real_tau(double* drhor)
+{
+    ModuleBase::TITLE("Charge_Mixing", "Kerker_screen_real_tau");
+    if (this->mixing_gg0 <= 0.0001 || this->mixing_beta <= 0.1)
+    {
+        return;
+    }
+
+    ModuleBase::timer::start("Charge_Mixing", "Kerker_screen_real_tau");
+    const int nspin = PARAM.inp.nspin;
+    const int npw = this->rhopw->npw;
+    const int nrxx = this->rhopw->nrxx;
+    const double gg0 = std::pow(this->mixing_gg0 * ModuleBase::BOHR_TO_A / *this->tpiba, 2);
+    const double gg0_amin = this->mixing_gg0_min / this->mixing_beta;
+
+    std::vector<std::complex<double>> drhog(npw);
+    for (int is = 0; is < nspin; ++is)
+    {
+        this->rhopw->real2recip(drhor + is * nrxx, drhog.data());
+        for (int ig = 0; ig < npw; ++ig)
+        {
+            const double gg = this->rhopw->gg[ig];
+            const double filter_g = std::max(gg / (gg + gg0), gg0_amin);
+            drhog[ig] *= filter_g;
+        }
+        this->rhopw->recip2real(drhog.data(), drhor + is * nrxx);
+    }
+    ModuleBase::timer::end("Charge_Mixing", "Kerker_screen_real_tau");
+}
