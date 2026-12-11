@@ -55,19 +55,25 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
     this->omega = &omega_in;
     this->tpiba = &tpiba_in;
 
-    // Adaptive damping is a safety net for noncollinear meta-GGA when the
-    // magnetic channel is mixed aggressively or without magnetic Kerker.
-    const bool unsafe_mag_mixing = (this->mixing_beta_mag > 0.5
-                                    || PARAM.inp.mixing_gg0_mag < 0.1);
-    this->adaptive_damping = (PARAM.inp.nspin == 4
-                              && (XC_Functional::get_func_type() == 3
-                                  || XC_Functional::get_func_type() == 5)
-                              && unsafe_mag_mixing);
+    // Adaptive damping is enabled by default for noncollinear spin (nspin=4).
+    // The smooth residual-ratio controller is the default; legacy hard halving
+    // and the optional per-channel controller remain selectable by env var.
+    this->adaptive_damping = (PARAM.inp.nspin == 4);
     this->adaptive_base_beta = this->mixing_beta;
     this->adaptive_base_beta_mag = this->mixing_beta_mag;
+    this->adaptive_base_beta_tau = this->mixing_beta;
     this->adaptive_beta_scale = 1.0;
+    this->adaptive_beta_tau_scale = 1.0;
     this->adaptive_prev_residual = -1.0;
+    this->adaptive_prev_dkin = -1.0;
     this->adaptive_good_steps = 0;
+    this->adaptive_tau_good_steps = 0;
+    if (this->adaptive_damping)
+    {
+        GlobalV::ofs_running << " adaptive damping enabled for nspin=4"
+                             << " (default scheme: smooth, override: ABACUS_ADAPT_SCHEME)"
+                             << std::endl;
+    }
 
     // check the paramters
     if (this->mixing_beta > 1.0 || this->mixing_beta < 0.0)
@@ -141,50 +147,115 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
     return;
 }
 
-void Charge_Mixing::adapt_mixing(const double residual)
+void Charge_Mixing::adapt_mixing(const double residual, const double dkin)
 {
     if (!this->adaptive_damping || residual <= 0.0)
     {
         return;
     }
 
+    const char* scheme_env = std::getenv("ABACUS_ADAPT_SCHEME");
+    const std::string scheme = (scheme_env == nullptr) ? "smooth" : scheme_env;
+    const bool smooth_scheme = (scheme == "smooth" || scheme == "channel");
+    const bool channel_scheme = (scheme == "channel");
+
+    auto set_charge_betas = [&](const double scale) {
+        this->mixing_beta = this->adaptive_base_beta * scale;
+        this->mixing_beta_mag = this->adaptive_base_beta_mag * scale;
+    };
+
     if (this->adaptive_prev_residual > 0.0)
     {
-        // Branch A: residual grows -> halve the effective betas.
-        if (residual > 1.5 * this->adaptive_prev_residual)
+        const double ratio = residual / this->adaptive_prev_residual;
+
+        if (smooth_scheme)
         {
-            this->adaptive_beta_scale = std::max(0.25, 0.5 * this->adaptive_beta_scale);
-            this->mixing_beta = this->adaptive_base_beta * this->adaptive_beta_scale;
-            this->mixing_beta_mag = this->adaptive_base_beta_mag * this->adaptive_beta_scale;
-            this->adaptive_good_steps = 0;
-            GlobalV::ofs_running << " WARNING: SCF residual increased from "
-                                 << this->adaptive_prev_residual << " to " << residual
-                                 << "; adaptive damping reduces mixing_beta to " << this->mixing_beta
-                                 << " and mixing_beta_mag to " << this->mixing_beta_mag << std::endl;
-        }
-        // Branch B: residual decreases well -> slowly restore the betas.
-        else if (residual < 0.7 * this->adaptive_prev_residual)
-        {
-            ++this->adaptive_good_steps;
-            if (this->adaptive_good_steps >= 2 && this->adaptive_beta_scale < 1.0)
+            // Continuous ratio controller: reduce/increase smoothly instead of
+            // the binary halving used by the legacy path.
+            if (ratio > 1.0)
             {
-                this->adaptive_beta_scale = std::min(1.0, 1.1 * this->adaptive_beta_scale);
-                this->mixing_beta = this->adaptive_base_beta * this->adaptive_beta_scale;
-                this->mixing_beta_mag = this->adaptive_base_beta_mag * this->adaptive_beta_scale;
+                const double factor = std::max(0.5, std::min(0.95, std::sqrt(1.0 / ratio)));
+                this->adaptive_beta_scale = std::max(0.25, this->adaptive_beta_scale * factor);
+                set_charge_betas(this->adaptive_beta_scale);
                 this->adaptive_good_steps = 0;
-                GlobalV::ofs_running << " adaptive damping increases mixing_beta to "
-                                     << this->mixing_beta << " and mixing_beta_mag to "
-                                     << this->mixing_beta_mag << std::endl;
+            }
+            else if (ratio < 0.8)
+            {
+                const double factor = std::min(1.1, std::pow(0.8 / ratio, 0.25));
+                this->adaptive_beta_scale = std::min(1.0, this->adaptive_beta_scale * factor);
+                set_charge_betas(this->adaptive_beta_scale);
             }
         }
         else
         {
-            // Branch C: plateau -> keep the current scale.
-            this->adaptive_good_steps = 0;
+            // Legacy A/B path: residual grows by >50% -> halve the betas.
+            if (ratio > 1.5)
+            {
+                this->adaptive_beta_scale = std::max(0.25, 0.5 * this->adaptive_beta_scale);
+                set_charge_betas(this->adaptive_beta_scale);
+                this->adaptive_good_steps = 0;
+                GlobalV::ofs_running << " WARNING: SCF residual increased from "
+                                     << this->adaptive_prev_residual << " to " << residual
+                                     << "; adaptive damping reduces mixing_beta to " << this->mixing_beta
+                                     << " and mixing_beta_mag to " << this->mixing_beta_mag << std::endl;
+            }
+            else if (ratio < 0.7)
+            {
+                ++this->adaptive_good_steps;
+                if (this->adaptive_good_steps >= 2 && this->adaptive_beta_scale < 1.0)
+                {
+                    this->adaptive_beta_scale = std::min(1.0, 1.1 * this->adaptive_beta_scale);
+                    set_charge_betas(this->adaptive_beta_scale);
+                    this->adaptive_good_steps = 0;
+                    GlobalV::ofs_running << " adaptive damping increases mixing_beta to "
+                                         << this->mixing_beta << " and mixing_beta_mag to "
+                                         << this->mixing_beta_mag << std::endl;
+                }
+            }
+            else
+            {
+                this->adaptive_good_steps = 0;
+            }
         }
     }
-
+    else if (smooth_scheme)
+    {
+        // First step: no history yet.
+    }
     this->adaptive_prev_residual = residual;
+
+    if (channel_scheme && this->mixing_tau && this->mixing_tau_obj != nullptr && dkin > 0.0)
+    {
+        // The tau residual has a different scale from DRHO. Give it an
+        // independent scale and update the independent tau mixer directly.
+        if (this->adaptive_prev_dkin > 0.0)
+        {
+            const double ratio = dkin / this->adaptive_prev_dkin;
+            if (ratio > 1.5)
+            {
+                this->adaptive_beta_tau_scale = std::max(0.25, 0.5 * this->adaptive_beta_tau_scale);
+                this->mixing_tau_obj->mixing_beta = this->adaptive_base_beta_tau * this->adaptive_beta_tau_scale;
+                this->adaptive_tau_good_steps = 0;
+                GlobalV::ofs_running << " adaptive tau damping reduces mixing_beta_tau to "
+                                     << this->mixing_tau_obj->mixing_beta << std::endl;
+            }
+            else if (ratio < 0.7)
+            {
+                ++this->adaptive_tau_good_steps;
+                if (this->adaptive_tau_good_steps >= 2 && this->adaptive_beta_tau_scale < 1.0)
+                {
+                    this->adaptive_beta_tau_scale = std::min(1.0, 1.1 * this->adaptive_beta_tau_scale);
+                    this->mixing_tau_obj->mixing_beta = this->adaptive_base_beta_tau * this->adaptive_beta_tau_scale;
+                    this->adaptive_tau_good_steps = 0;
+                }
+            }
+            else
+            {
+                this->adaptive_tau_good_steps = 0;
+            }
+        }
+        this->adaptive_prev_dkin = dkin;
+    }
 }
 
 void Charge_Mixing::init_mixing()
@@ -213,6 +284,26 @@ void Charge_Mixing::init_mixing()
     else
     {
         ModuleBase::WARNING_QUIT("Charge_Mixing", "This Mixing mode is not implemended yet,coming soon.");
+    }
+
+    // Tau is mixed with its own Broyden/DIIS history. Sharing the rho
+    // coefficients would force the kinetic-density residual through a
+    // preconditioner/least-squares fit built for the charge channel.
+    if ((XC_Functional::get_ked_flag()) && mixing_tau)
+    {
+        delete this->mixing_tau_obj;
+        if (this->mixing_mode == "broyden")
+        {
+            this->mixing_tau_obj = new Base_Mixing::Broyden_Mixing(this->mixing_ndim, this->mixing_beta);
+        }
+        else if (this->mixing_mode == "pulay")
+        {
+            this->mixing_tau_obj = new Base_Mixing::Pulay_Mixing(this->mixing_ndim, this->mixing_beta);
+        }
+        else
+        {
+            this->mixing_tau_obj = new Base_Mixing::Plain_Mixing(this->mixing_beta);
+        }
     }
 
     if ( PARAM.globalv.double_grid)
@@ -252,18 +343,20 @@ void Charge_Mixing::init_mixing()
         }
     }
     
-    // initailize tau_mdata
-    if ((XC_Functional::get_ked_flag()) && mixing_tau)
+    // initailize tau_mdata with its own mixer
+    if ((XC_Functional::get_ked_flag()) && mixing_tau && this->mixing_tau_obj != nullptr)
     {
         if (PARAM.inp.scf_thr_type == 1)
         {
-            this->mixing->init_mixing_data(this->tau_mdata,
-                                           this->rhopw->npw * PARAM.inp.nspin,
-                                           sizeof(std::complex<double>));
+            this->mixing_tau_obj->init_mixing_data(this->tau_mdata,
+                                                   this->rhopw->npw * PARAM.inp.nspin,
+                                                   sizeof(std::complex<double>));
         }
         else
         {
-            this->mixing->init_mixing_data(this->tau_mdata, this->rhopw->nrxx * PARAM.inp.nspin, sizeof(double));
+            this->mixing_tau_obj->init_mixing_data(this->tau_mdata,
+                                                   this->rhopw->nrxx * PARAM.inp.nspin,
+                                                   sizeof(double));
         }
     }
 
@@ -286,6 +379,10 @@ void Charge_Mixing::mix_reset()
     if ((XC_Functional::get_ked_flag()) && mixing_tau)
     {
         this->tau_mdata.reset();
+        if (this->mixing_tau_obj != nullptr)
+        {
+            this->mixing_tau_obj->reset();
+        }
     }
 }
 

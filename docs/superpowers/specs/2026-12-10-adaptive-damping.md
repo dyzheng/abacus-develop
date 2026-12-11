@@ -102,3 +102,15 @@ restored by at most 10% after two consecutive >30% residual drops.
   `mixing_beta_mag`; there is no separate `mixing_beta_tau` in this branch.
 - `adaptive_prev_residual` is only the previous raw DRHO; no averaging,
   smoothing, or DKIN coupling is performed.
+
+## Default for nspin=4
+
+Adaptive damping is now enabled by default for every nspin=4 calculation
+(not only meta-GGA). The default controller is the smooth residual-ratio
+scheme; legacy hard halving remains available via
+`ABACUS_ADAPT_SCHEME=legacy`, and the optional per-channel tau controller via
+`ABACUS_ADAPT_SCHEME=channel`.
+
+Fe2 r2SCAN-L smoke test with defaults:
+- SCF converged at iteration 91;
+- FINAL_ETOT_IS -6385.8529724 eV.
