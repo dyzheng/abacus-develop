@@ -55,6 +55,28 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
     this->omega = &omega_in;
     this->tpiba = &tpiba_in;
 
+    // Branch: single-precision noncollinear meta-GGA.
+    // The float32 wavefunctions introduce noise into rho/tau; with the usual
+    // 0.2/0.4 Broyden betas this can drive the nspin=4 SCF into the wrong
+    // nonmagnetic basin. r2SCAN-L tolerates 0.1, while plain SCAN needs 0.05
+    // in the same Fe2 test. Keep double precision and PBE paths unchanged;
+    // the user can still choose a smaller beta explicitly.
+    const bool single_precision_nspin4_meta
+        = (PARAM.inp.precision == "single")
+          && (PARAM.inp.nspin == 4)
+          && (XC_Functional::get_func_type() == 3);
+    if (single_precision_nspin4_meta)
+    {
+        const bool is_r2scanl = (PARAM.inp.dft_functional.find("R2SCANL") != std::string::npos)
+                             || (PARAM.inp.dft_functional.find("r2scanl") != std::string::npos);
+        const double beta_cap = is_r2scanl ? 0.1 : 0.05;
+        this->mixing_beta = std::min(this->mixing_beta, beta_cap);
+        this->mixing_beta_mag = std::min(this->mixing_beta_mag, beta_cap);
+        GlobalV::ofs_running << " single-precision nspin=4 meta-GGA: capping"
+                             << " mixing_beta=" << this->mixing_beta
+                             << ", mixing_beta_mag=" << this->mixing_beta_mag << std::endl;
+    }
+
     // Adaptive damping is enabled by default for noncollinear spin (nspin=4).
     // The smooth residual-ratio controller is the default; legacy hard halving
     // and the optional per-channel controller remain selectable by env var.
