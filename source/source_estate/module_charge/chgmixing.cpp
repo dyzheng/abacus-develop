@@ -100,7 +100,11 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
     MPI_Bcast(&conv_esolver, 1, MPI_C_BOOL, 0, BP_WORLD);
 
     assert(nrxx>=0); // mohan add 2025-10-18
-    MPI_Bcast(chr.rho[0], nrxx, MPI_DOUBLE, 0, BP_WORLD);
+    // rho components are stored contiguously (rho[is] = _space_rho + is*nrxx,
+    // _space_rho has nspin*nrxx entries). For nspin=2/4 this broadcasts the
+    // charge and the magnetization components together; previously only rho[0]
+    // (charge) was synced, which could leave mx/my/mz inconsistent across ranks.
+    MPI_Bcast(chr.rho[0], PARAM.inp.nspin * nrxx, MPI_DOUBLE, 0, BP_WORLD);
 #endif
 
     // mohan move the following code here, 2025-10-18
