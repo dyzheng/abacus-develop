@@ -102,13 +102,25 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
     {
         ModuleBase::WARNING_QUIT("Charge_Mixing", "You'd better set mixing_beta to [0.0, 1.0]!");
     }
-    if (PARAM.inp.nspin >= 2 && this->mixing_beta_mag < 0.0)
+    // Branch: magnetic (collinear or noncollinear) calculations.
+    // mixing_beta_mag multiplies the magnetic residual in the mixer
+    // (out = in + mixing_beta_mag * sres). Setting it to zero freezes the
+    // magnetization channel while the magnetic residual still enters the
+    // shared Broyden fit, which corrupts the whole update. On Fe2 we measured
+    // the resulting collapse: AMAG 2.0 -> 0.7 -> 0, DRHO 0.1 -> 30 -> 50,
+    // DKIN -> 0, and (with harsher settings) "Can't find even an electron!".
+    // Negative values were rejected before; now reject zero as well, because
+    // it is never a valid choice for a magnetic calculation.
+    if (PARAM.inp.nspin >= 2 && this->mixing_beta_mag <= 0.0)
     {
-        ModuleBase::WARNING_QUIT("Charge_Mixing", "You'd better set mixing_beta_mag >= 0.0!");
-    }
-    if (PARAM.inp.nspin >= 2 && this->mixing_beta_mag < 0.0)
-    {
-        ModuleBase::WARNING_QUIT("Charge_Mixing", "You'd better set mixing_beta_mag >= 0.0!");
+        ModuleBase::WARNING_QUIT(
+            "Charge_Mixing",
+            "mixing_beta_mag must be > 0 for a magnetic calculation (nspin>=2).\n"
+            "    Setting mixing_beta_mag = 0 freezes the magnetization channel: the\n"
+            "    magnetic density is never updated while it still enters the Broyden\n"
+            "    fit, so the charge density can collapse and ABACUS aborts with\n"
+            "    'Can't find even an electron!'. Use a positive value instead, e.g.\n"
+            "    mixing_beta_mag = 0.1-0.2 (default: 4*mixing_beta, capped at 1.6).");
     }
     // Noncollinear meta-GGA is much more sensitive to the magnetic mixing than
     // collinear GGA. A2 evidence shows that the magnetization channel should
