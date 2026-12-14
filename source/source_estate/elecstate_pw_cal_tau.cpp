@@ -1,5 +1,8 @@
 #include "elecstate_pw.h"
 
+#include <type_traits>
+#include <vector>
+
 namespace elecstate {
 
 template<typename T, typename Device>
@@ -10,6 +13,13 @@ void ElecStatePW<T, Device>::cal_tau(const psi::Psi<T, Device>& psi)
 	{
         setmem_var_op()(this->kin_r[is], 0,  this->charge->nrxx);
 	}
+
+    // Keep the FFTs/band sum in single precision per k, but sum k-point kinetic
+    // densities in double, matching psiToRho. Without this the tau fed to
+    // r2SCAN-L/ELF loses float32 precision when many k points are summed.
+    const bool sum_k_in_double = std::is_same<Real, float>::value
+                                 && std::is_same<Device, base_device::DEVICE_GPU>::value;
+    std::vector<double> buffer(sum_k_in_double ? this->charge->nrxx : 0);
 
     for (int ik = 0; ik < psi.get_nk(); ++ik)
     {
@@ -99,8 +109,22 @@ void ElecStatePW<T, Device>::cal_tau(const psi::Psi<T, Device>& psi)
                 elecstate_pw_op()(this->ctx, current_spin, this->charge->nrxx, w1, this->kin_r, this->wfcr);
             }
         }
+
+        if (sum_k_in_double)
+        {
+            for (int is = 0; is < PARAM.inp.nspin; ++is)
+            {
+                castmem_var_d2h_op()(buffer.data(), this->kin_r[is], this->charge->nrxx);
+                for (int ir = 0; ir < this->charge->nrxx; ++ir)
+                {
+                    this->charge->kin_r[is][ir]
+                        = (ik == 0) ? buffer[ir] : this->charge->kin_r[is][ir] + buffer[ir];
+                }
+                setmem_var_op()(this->kin_r[is], 0, this->charge->nrxx);
+            }
+        }
     }
-    if (PARAM.inp.device == "gpu" || PARAM.inp.precision == "single") {
+    if (!sum_k_in_double && (PARAM.inp.device == "gpu" || PARAM.inp.precision == "single")) {
         for (int ii = 0; ii < PARAM.inp.nspin; ii++) {
             castmem_var_d2h_op()(this->charge->kin_r[ii], this->kin_r[ii], this->charge->nrxx);
         }
