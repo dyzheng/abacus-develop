@@ -75,6 +75,13 @@ void Charge_Mixing::set_mixing(const std::string& mixing_mode_in,
         GlobalV::ofs_running << " single-precision nspin=4 meta-GGA: capping"
                              << " mixing_beta=" << this->mixing_beta
                              << ", mixing_beta_mag=" << this->mixing_beta_mag << std::endl;
+        const std::string fragile_warning =
+            "\n WARNING: single-precision noncollinear meta-GGA SCF is numerically fragile.\n"
+            "   float32 noise in rho/tau/Laplacian is amplified by large k-point counts and\n"
+            "   too-low ecutwfc, and can cause SCF stagnation or magnetization collapse.\n"
+            "   Prefer precision double and a well-converged ecutwfc.\n";
+        GlobalV::ofs_warning << fragile_warning;
+        GlobalV::ofs_running << fragile_warning;
     }
 
     // Adaptive damping is enabled by default for noncollinear spin (nspin=4).
