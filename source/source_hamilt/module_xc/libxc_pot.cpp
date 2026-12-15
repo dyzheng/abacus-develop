@@ -20,6 +20,41 @@
 #include <complex>
 #include <cmath>
 
+namespace
+{
+struct NcggaTauPoint
+{
+    double tau_up = 0.0;
+    double tau_dn = 0.0;
+    double val_up = 0.0;
+    double val_dn = 0.0;
+    double pos_deriv_up = 1.0;
+    double pos_deriv_dn = 1.0;
+};
+
+// Smooth-blended spin kinetic densities consistent with the smooth clipping
+// weight w = dc/da (w=0 unsaturated, w=1 saturated).
+inline NcggaTauPoint make_ncgga_tau_point(const double tau_trace,
+                                          const double tau_proj,
+                                          const double w)
+{
+    const double raw_up = 0.25 * (tau_trace + tau_proj);
+    const double raw_dn = 0.25 * (tau_trace - tau_proj);
+    const double scale = 0.25 * (tau_trace > 0.0 ? tau_trace : 0.0);
+    const double delta = 1.0e-6 * scale + 1.0e-30;
+    const double su = std::sqrt(raw_up * raw_up + delta * delta);
+    const double sd = std::sqrt(raw_dn * raw_dn + delta * delta);
+    NcggaTauPoint p;
+    p.val_up = 0.5 * (raw_up + su);
+    p.val_dn = 0.5 * (raw_dn + sd);
+    p.pos_deriv_up = 0.5 * (1.0 + raw_up / su);
+    p.pos_deriv_dn = 0.5 * (1.0 + raw_dn / sd);
+    p.tau_up = (1.0 - w) * p.val_up + w * 0.5 * tau_trace;
+    p.tau_dn = (1.0 - w) * p.val_dn;
+    return p;
+}
+} // namespace
+
 void XC_Functional_Libxc::gradcorr_ncgga_sf_libxc(const std::vector<int>& func_id,
                                                   const std::size_t nrxx,
                                                   const double tpiba,
@@ -226,23 +261,10 @@ void XC_Functional_Libxc::gradcorr_ncl_meta_lca(const std::vector<int>& func_id,
         {
             tau_proj += radial.gradient[i] * chr->kin_r[i + 1][ir];
         }
-        if (spin_map[ir].saturated)
-        {
-            // Saturated region: the mapped down density is clipped to zero, so
-            // assign the whole kinetic density to the up channel as well.
-            tau[ir * nspin] = 0.5 * tau_trace;
-            tau[ir * nspin + 1] = 0.0;
-        }
-        else
-        {
-            // Robustness for noncollinear meta-GGA (r2SCAN-L): the projected
-            // spin kinetic densities are non-negative by construction, but a
-            // noisy gradient/Pauli tau (e.g. float32, low cutoff) can make
-            // |tau_proj| > tau_trace and produce a negative tau_s that
-            // destabilizes the Libxc meta-GGA potential. Clamp at zero.
-            tau[ir * nspin] = std::max(0.0, 0.25 * (tau_trace + tau_proj));
-            tau[ir * nspin + 1] = std::max(0.0, 0.25 * (tau_trace - tau_proj));
-        }
+        const double w = spin_map[ir].clip_derivative_a;
+        const NcggaTauPoint tp = make_ncgga_tau_point(tau_trace, tau_proj, w);
+        tau[ir * nspin] = tp.tau_up;
+        tau[ir * nspin + 1] = tp.tau_dn;
     }
 
     std::vector<std::vector<ModuleBase::Vector3<double>>> gdr;
@@ -756,6 +778,9 @@ v_xc_meta_nspin4_lca(
     std::vector<ModuleXC::NcggaSpinMapPoint> spin_map(nrxx);
     std::vector<double> rho(nrxx * nspin);
     std::vector<double> tau(nrxx * nspin);
+    // Cached smooth_pos values/derivatives for the tau reverse chain rule.
+    std::vector<double> tau_val_up(nrxx), tau_val_dn(nrxx);
+    std::vector<double> tau_pos_deriv_up(nrxx), tau_pos_deriv_dn(nrxx);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static, 1024)
 #endif
@@ -781,23 +806,17 @@ v_xc_meta_nspin4_lca(
         {
             tau_proj += radial.gradient[i] * chr->kin_r[i + 1][ir];
         }
-        if (spin_map[ir].saturated)
-        {
-            // Saturated region: the mapped down density is clipped to zero, so
-            // assign the whole kinetic density to the up channel as well.
-            tau[ir * nspin] = 0.5 * tau_trace;
-            tau[ir * nspin + 1] = 0.0;
-        }
-        else
-        {
-            // Robustness for noncollinear meta-GGA (r2SCAN-L): the projected
-            // spin kinetic densities are non-negative by construction, but a
-            // noisy gradient/Pauli tau (e.g. float32, low cutoff) can make
-            // |tau_proj| > tau_trace and produce a negative tau_s that
-            // destabilizes the Libxc meta-GGA potential. Clamp at zero.
-            tau[ir * nspin] = std::max(0.0, 0.25 * (tau_trace + tau_proj));
-            tau[ir * nspin + 1] = std::max(0.0, 0.25 * (tau_trace - tau_proj));
-        }
+        // Smoothly blend the tau projection into the saturated assignment using
+        // the smooth clipping weight w = dc/da (0 unsaturated, 1 saturated),
+        // matching the smooth density clipping and avoiding the old hard jump.
+        const double w = spin_map[ir].clip_derivative_a;
+        const NcggaTauPoint tp = make_ncgga_tau_point(tau_trace, tau_proj, w);
+        tau[ir * nspin] = tp.tau_up;
+        tau[ir * nspin + 1] = tp.tau_dn;
+        tau_val_up[ir] = tp.val_up;
+        tau_val_dn[ir] = tp.val_dn;
+        tau_pos_deriv_up[ir] = tp.pos_deriv_up;
+        tau_pos_deriv_dn[ir] = tp.pos_deriv_dn;
     }
 
     std::vector<std::vector<ModuleBase::Vector3<double>>> gdr;
@@ -982,41 +1001,40 @@ v_xc_meta_nspin4_lca(
         }
     }
 
-    // tau potential: vofk = a * I + b * (m_hat . sigma), with
-    // a = (vtau_up + vtau_dn)/2, b = (vtau_up - vtau_dn)/2.
+    // Tau potential and density chain-rule terms. The forward tau_s is a smooth
+    // function of T = tau_trace, P = u(m).tau_vec and the smooth saturation
+    // weight w = dc/da:
+    //   tau_up = (1-w)*smooth_pos((T+P)/4) + w*T/2,
+    //   tau_dn = (1-w)*smooth_pos((T-P)/4).
+    // Effective derivatives in Ry units (e2 = 2):
+    //   A = dE/dT = vu*((1-w)*s_u/2 + w) + vd*(1-w)*s_d/2,
+    //   B = dE/dP = (1-w)*(vu*s_u - vd*s_d)/2,
+    //   C = dE/dw = 2*(vu*(T/2 - val_u) - vd*val_d).
+    // vofk = A*I + B*(m_hat.sigma); v gains B*(dP/dm) and C*(dw/drho, dw/dm).
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static, 512)
 #endif
     for (int ir = 0; ir < nrxx; ++ir)
     {
-        const double a = 0.5 * (dtau[ir * nspin] + dtau[ir * nspin + 1]);
-        const double b = 0.5 * (dtau[ir * nspin] - dtau[ir * nspin + 1]);
-        vofk(0, ir) = a;
+        const double vu = dtau[ir * nspin];
+        const double vd = dtau[ir * nspin + 1];
+        const double w = spin_map[ir].clip_derivative_a;
+        const double omw = 1.0 - w;
+        const double s_up = tau_pos_deriv_up[ir];
+        const double s_dn = tau_pos_deriv_dn[ir];
+        const double T = chr->kin_r[0][ir];
+        const double A = vu * (omw * s_up * 0.5 + w) + vd * (omw * s_dn * 0.5);
+        const double B = 0.5 * omw * (vu * s_up - vd * s_dn);
+        const double C = 2.0 * (vu * (0.5 * T - tau_val_up[ir]) - vd * tau_val_dn[ir]);
+        vofk(0, ir) = A;
+        const auto& radial = spin_map[ir].radial;
         for (int i = 0; i < 3; ++i)
         {
-            vofk(i + 1, ir) = b * spin_map[ir].radial.direction[i];
+            vofk(i + 1, ir) = B * radial.direction[i];
         }
-    }
-
-    // The tau projection uses u(m) = grad S_eta(m); the scalar potential gains
-    // the exact chain-rule term b * (du/dm) . kin_vec. du/dm is the Hessian of
-    // the C2 radial map (radial.jacobian), finite at m=0 and equal to
-    // (I - m_hat m_hat)/|m| above the splice. For a collinear state (m || z,
-    // kin_vec || z) the term vanishes identically.
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static, 512)
-#endif
-    for (int ir = 0; ir < nrxx; ++ir)
-    {
-        const double b = 0.5 * (dtau[ir * nspin] - dtau[ir * nspin + 1]);
-        const auto& radial = spin_map[ir].radial;
-        if (b == 0.0)
-        {
-            continue;
-        }
+        // Chain rule through P = u(m).tau_vec (m derivative via Hessian of S_eta).
         const double kin_vec[3]
             = {chr->kin_r[1][ir], chr->kin_r[2][ir], chr->kin_r[3][ir]};
-        // v_extra_j = b * sum_i (d u_i / d m_j) kin_vec_i
         for (int j = 0; j < 3; ++j)
         {
             double vj = 0.0;
@@ -1024,7 +1042,16 @@ v_xc_meta_nspin4_lca(
             {
                 vj += radial.jacobian(i, j) * kin_vec[i];
             }
-            v(j + 1, ir) += b * vj;
+            v(j + 1, ir) += B * vj;
+        }
+        // Chain rule through the smooth saturation weight w(rho, m).
+        if (C != 0.0)
+        {
+            v(0, ir) += C * spin_map[ir].clip_derivative2_a * spin_map[ir].density_sign;
+            for (int j = 0; j < 3; ++j)
+            {
+                v(j + 1, ir) += C * spin_map[ir].clip_derivative2_r * radial.gradient[j];
+            }
         }
     }
 

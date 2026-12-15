@@ -44,6 +44,11 @@ struct NcggaSpinMapPoint
     // continuous across |m| = rho.
     double clip_derivative_a = 0.0;
     double clip_derivative_r = 1.0;
+    // Second derivatives of the clipping: d(clip_derivative_a)/da and
+    // d(clip_derivative_a)/dr. Used by the smooth saturation weight w =
+    // clip_derivative_a for the tau-channel chain rule.
+    double clip_derivative2_a = 0.0;
+    double clip_derivative2_r = 0.0;
 
     // spin is 0/1 for up/down; channel is 0 for the raw total density and
     // 1..3 for mx,my,mz.

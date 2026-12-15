@@ -89,6 +89,39 @@ TEST(NcggaRadial, JacobianMatchesFiniteDifference)
                     EXPECT_NEAR(p.jacobian(spin, j + 1), fd, 2e-4) << "m spin=" << spin << " j=" << j;
                 }
             }
+            // Second derivatives of the smooth clipping: w = clip_derivative_a,
+            // dw/da = clip_derivative2_a, dw/dr = clip_derivative2_r. Skip the
+            // ultra-narrow boundary layer where the smoothing width is smaller
+            // than the finite-difference step.
+            const bool away_from_boundary = std::abs(rad.value - rho) > 1.0e-3;
+            if (away_from_boundary && rho - h > 0.0)
+            {
+                auto w_at_rho = [&](const double td) {
+                    const ModuleXC::NcggaRadialPoint rt = ModuleXC::make_ncgga_radial_point(m, eta);
+                    return ModuleXC::make_ncgga_spin_map_point(td, rt).clip_derivative_a;
+                };
+                const double fd_da = (w_at_rho(rho + h) - w_at_rho(rho - h)) / (2.0 * h);
+                EXPECT_NEAR(p.clip_derivative2_a, fd_da, 1.0e-2 * (1.0 + std::abs(fd_da)));
+            }
+            const double mmag = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+            if (away_from_boundary && mmag > 2.0 * eta + h)
+            {
+                auto w_at_m = [&](const std::array<double, 3>& mv) {
+                    const ModuleXC::NcggaRadialPoint rt = ModuleXC::make_ncgga_radial_point(mv, eta);
+                    return ModuleXC::make_ncgga_spin_map_point(rho, rt).clip_derivative_a;
+                };
+                std::array<double, 3> mplus = m;
+                std::array<double, 3> mminus = m;
+                const double scale_p = (mmag + h) / mmag;
+                const double scale_m = (mmag - h) / mmag;
+                for (int k = 0; k < 3; ++k)
+                {
+                    mplus[k] *= scale_p;
+                    mminus[k] *= scale_m;
+                }
+                const double fd_dr = (w_at_m(mplus) - w_at_m(mminus)) / (2.0 * h);
+                EXPECT_NEAR(p.clip_derivative2_r, fd_dr, 1.0e-2 * (1.0 + std::abs(fd_dr)));
+            }
         }
     }
 }

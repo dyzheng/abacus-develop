@@ -108,9 +108,14 @@ NcggaSpinMapPoint make_ncgga_spin_map_point(const double total_density, const Nc
     const double d = eps * (a + r) + 1.0e-30;
     const double s = std::sqrt(z * z + d * d);
     const double c = r - 0.5 * (z + s);
+    const double u = (z + eps * d) / s;
+    const double v = (z - eps * d) / s;
     point.clipped_magnitude = std::max(0.0, c);
-    point.clip_derivative_r = 0.5 * (1.0 - z / s) - 0.5 * eps * d / s;
-    point.clip_derivative_a = 0.5 * (1.0 + z / s) - 0.5 * eps * d / s;
+    point.clip_derivative_r = 0.5 * (1.0 - u);
+    point.clip_derivative_a = 0.5 * (1.0 + v);
+    // Second derivatives of c: w = c_a, dw/da = c_aa, dw/dr = c_ar.
+    point.clip_derivative2_r = 0.5 * ((1.0 - eps * eps) - v * u) / s;
+    point.clip_derivative2_a = 0.5 * ((-1.0 - eps * eps) + v * v) / s;
     point.spin_density[0] = 0.5 * (a + point.clipped_magnitude);
     point.spin_density[1] = 0.5 * (a - point.clipped_magnitude);
     return point;
