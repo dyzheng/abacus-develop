@@ -1028,9 +1028,14 @@ v_xc_meta_nspin4_lca(
         const double C = 2.0 * (vu * (0.5 * T - tau_val_up[ir]) - vd * tau_val_dn[ir]);
         vofk(0, ir) = A;
         const auto& radial = spin_map[ir].radial;
+        // The tau operator coefficient dual to kin_r[i+1] is dE/d(kin_r_vec_i)
+        // = B * dP/d(kin_r_vec_i), and P = sum_i (grad S_eta)_i kin_r_vec_i
+        // (forward tau_proj uses radial.gradient). Use radial.gradient here,
+        // not radial.direction: they coincide only for |m| >= eta, while in
+        // the C2 splice region |m| < eta the gradient is the exact dual.
         for (int i = 0; i < 3; ++i)
         {
-            vofk(i + 1, ir) = B * radial.direction[i];
+            vofk(i + 1, ir) = B * radial.gradient[i];
         }
         // Chain rule through P = u(m).tau_vec (m derivative via Hessian of S_eta).
         const double kin_vec[3]
