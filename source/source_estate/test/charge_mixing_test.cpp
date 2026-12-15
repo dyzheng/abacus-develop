@@ -33,6 +33,21 @@ void Charge::set_rhopw(ModulePW::PW_Basis* rhopw_in)
     this->rhopw = rhopw_in;
 }
 
+static bool g_mixed_density_ok = true;
+static int g_restore_count = 0;
+
+bool Charge::check_mixed_density(double& sum_out, double& rho_min_out) const
+{
+    sum_out = g_mixed_density_ok ? 8.0 : -1.0;
+    rho_min_out = g_mixed_density_ok ? 0.0 : -1.0;
+    return g_mixed_density_ok;
+}
+
+void Charge::restore_rho_from_save()
+{
+    ++g_restore_count;
+}
+
 // mock class cell
 /************************************************
  *  unit test of charge_mixing.cpp
@@ -1152,4 +1167,63 @@ TEST_F(ChargeMixingTest, SCFOscillationTest)
         scf_oscillate = CMtest.if_scf_oscillate(i,drho[i-1],scf_os_ndim,scf_os_thr);
         EXPECT_EQ(scf_oscillate, scf_oscillate_ref[i-1]);
     } 
+}
+
+TEST_F(ChargeMixingTest, RejectMixedDensityTest)
+{
+    PARAM.input.nspin = 1;
+    PARAM.input.mixing_mode = "broyden";
+    PARAM.input.mixing_beta = 0.8;
+    PARAM.input.mixing_ndim = 4;
+    PARAM.input.mixing_gg0 = 1.0;
+    PARAM.input.mixing_tau = false;
+    PARAM.input.mixing_beta_mag = 1.6;
+    PARAM.input.mixing_gg0_mag = 0.0;
+    PARAM.input.mixing_gg0_min = 0.1;
+    PARAM.input.mixing_angle = -10.0;
+    PARAM.input.mixing_dmr = false;
+
+    Charge_Mixing cm;
+    cm.set_rhopw(&pw_basis, &pw_basis);
+    cm.set_mixing(PARAM.input.mixing_mode,
+                  PARAM.input.mixing_beta,
+                  PARAM.input.mixing_ndim,
+                  PARAM.input.mixing_gg0,
+                  PARAM.input.mixing_tau,
+                  PARAM.input.mixing_beta_mag,
+                  PARAM.input.mixing_gg0_mag,
+                  PARAM.input.mixing_gg0_min,
+                  PARAM.input.mixing_angle,
+                  PARAM.input.mixing_dmr,
+                  ucell.omega,
+                  ucell.tpiba);
+    cm.init_mixing();
+    EXPECT_DOUBLE_EQ(cm.mixing_beta, 0.8);
+    EXPECT_DOUBLE_EQ(cm.mixing_beta_mag, 1.6);
+
+    // Pathological density: reject, restore, reset mixing history, halve betas.
+    g_restore_count = 0;
+    g_mixed_density_ok = false;
+    EXPECT_FALSE(cm.handle_mixed_density(&charge));
+    EXPECT_EQ(g_restore_count, 1);
+    EXPECT_DOUBLE_EQ(cm.mixing_beta, 0.4);
+    EXPECT_DOUBLE_EQ(cm.mixing_beta_mag, 0.8);
+    EXPECT_DOUBLE_EQ(cm.adaptive_base_beta, 0.4);
+    EXPECT_DOUBLE_EQ(cm.adaptive_base_beta_mag, 0.8);
+
+    // Acceptable density: no restore and no beta change.
+    g_mixed_density_ok = true;
+    EXPECT_TRUE(cm.handle_mixed_density(&charge));
+    EXPECT_EQ(g_restore_count, 1);
+    EXPECT_DOUBLE_EQ(cm.mixing_beta, 0.4);
+
+    // Halving has a floor of 0.01.
+    g_mixed_density_ok = false;
+    cm.mixing_beta = 0.015;
+    cm.mixing_beta_mag = 0.015;
+    cm.adaptive_base_beta = 0.015;
+    cm.adaptive_base_beta_mag = 0.015;
+    EXPECT_FALSE(cm.handle_mixed_density(&charge));
+    EXPECT_DOUBLE_EQ(cm.mixing_beta, 0.01);
+    EXPECT_DOUBLE_EQ(cm.mixing_beta_mag, 0.01);
 }

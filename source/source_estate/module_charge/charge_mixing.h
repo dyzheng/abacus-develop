@@ -105,6 +105,11 @@ class Charge_Mixing
     // Halve the mixing betas (and reset adaptive scales) after rejecting a
     // pathological mixed density step.
     void damp_after_reject();
+
+    // Trust-region guard after charge mixing: returns true if the mixed
+    // density is acceptable; otherwise restores the previous density, resets
+    // the mixing history and halves the betas, then returns false.
+    bool handle_mixed_density(Charge* chr);
     
     /**
      * @brief Set the smooth and dense grids

@@ -443,6 +443,26 @@ void Charge_Mixing::damp_after_reject()
     }
 }
 
+bool Charge_Mixing::handle_mixed_density(Charge* chr)
+{
+    double mixed_sum = 0.0;
+    double mixed_min = 0.0;
+    if (chr->check_mixed_density(mixed_sum, mixed_min))
+    {
+        return true;
+    }
+    const std::string msg
+        = " WARNING: rejected pathological mixed density (sum_rho=" + std::to_string(mixed_sum)
+          + ", rho_min=" + std::to_string(mixed_min)
+          + "); restoring previous density, resetting mixing, halving beta.";
+    GlobalV::ofs_warning << msg << std::endl;
+    GlobalV::ofs_running << msg << std::endl;
+    chr->restore_rho_from_save();
+    this->mix_reset();
+    this->damp_after_reject();
+    return false;
+}
+
 bool Charge_Mixing::if_scf_oscillate(const int iteration, const double drho, const int iternum_used, const double threshold)
 {
     ModuleBase::TITLE("Charge_Mixing", "if_scf_oscillate");
