@@ -10,7 +10,7 @@
 
 ## Audit findings
 
-- `Stress_Func::stress_mgga` (nspin=4) contracts `v_of_k(ch)` with the raw
+- `Stress_Func::stress_mgga` (nspin=4) contracts `v_ofk(ch)` with the raw
   kinetic tensor channels `(kin_r[ch]*delta + crosstaus[ch])`. This is the
   correct metric-stress contraction as long as `vofk` is the derivative
   `dE/d(kin_r raw channels)`. So stress_mgga needs no direct change; it consumes
