@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace ModuleXC
@@ -58,6 +59,16 @@ NcggaRadialPoint make_ncgga_radial_point(const std::array<double, 3>& magnetizat
 
 double ncgga_lca_radial_eta()
 {
+    // Diagnostic override to study the stiffness of the C2 radial splice.
+    const char* env = std::getenv("ABACUS_NCGGA_ETA");
+    if (env != nullptr)
+    {
+        const double value = std::atof(env);
+        if (value > 0.0)
+        {
+            return value;
+        }
+    }
     return 1.0e-3;
 }
 
