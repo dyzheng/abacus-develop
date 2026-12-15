@@ -189,7 +189,27 @@ TEST_F(ChargeMixingTest, SetMixingTest)
                     ucell.omega,
                     ucell.tpiba);, ::testing::ExitedWithCode(1), "");
     output = testing::internal::GetCapturedStdout();
-    EXPECT_THAT(output, testing::HasSubstr("You'd better set mixing_beta_mag >= 0.0!"));
+    EXPECT_THAT(output, testing::HasSubstr("mixing_beta_mag must be > 0 for a magnetic calculation (nspin>=2)."));
+
+    // mixing_beta_mag = 0 is also rejected for magnetic calculations.
+    PARAM.input.mixing_beta = 0.7;
+    PARAM.input.mixing_beta_mag = 0.0;
+    PARAM.input.nspin = 4;
+    testing::internal::CaptureStdout();
+    EXPECT_EXIT(CMtest.set_mixing(PARAM.input.mixing_mode,
+                                PARAM.input.mixing_beta,
+                                PARAM.input.mixing_ndim,
+                                PARAM.input.mixing_gg0,
+                                PARAM.input.mixing_tau,
+                                PARAM.input.mixing_beta_mag,
+                                PARAM.input.mixing_gg0_mag,
+                                PARAM.input.mixing_gg0_min,
+                                PARAM.input.mixing_angle,
+                                PARAM.input.mixing_dmr,
+                    ucell.omega,
+                    ucell.tpiba);, ::testing::ExitedWithCode(1), "");
+    output = testing::internal::GetCapturedStdout();
+    EXPECT_THAT(output, testing::HasSubstr("mixing_beta_mag must be > 0 for a magnetic calculation (nspin>=2)."));
 
     PARAM.input.nspin = 1;
     PARAM.input.mixing_beta = 0.7;

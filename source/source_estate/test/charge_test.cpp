@@ -1,6 +1,8 @@
 #include "gtest/gtest.h"
 #include "gmock/gmock.h"
 
+#include <limits>
+
 #define private public
 #define protected public
 #include "source_cell/unitcell.h"
@@ -210,5 +212,50 @@ TEST_F(ChargeTest, InitFinalScf)
     PARAM.input.test_charge = 2;
     charge->init_final_scf();
     EXPECT_TRUE(charge->allocate_rho_final_scf);
+}
+
+TEST_F(ChargeTest, CheckMixedDensityAndRestore)
+{
+    charge->set_rhopw(rhopw);
+    XC_Functional::func_type = 1;
+    XC_Functional::ked_flag = false;
+    PARAM.input.nspin = 1;
+    PARAM.input.nelec = 8;
+    const bool kin_den = charge->kin_density();
+    charge->allocate(PARAM.input.nspin, kin_den);
+    charge->set_omega(&ucell->omega);
+    for (int ir = 0; ir < rhopw->nrxx; ir++)
+    {
+        charge->rho[0][ir] = 0.1;
+    }
+    charge->renormalize_rho(); // sum -> 8
+
+    double sum = 0.0;
+    double rmin = 0.0;
+    EXPECT_TRUE(charge->check_mixed_density(sum, rmin));
+    EXPECT_NEAR(sum, 8.0, 1e-10);
+
+    // Save, corrupt with negative density, verify rejection and restore.
+    charge->save_rho_before_sum_band();
+    for (int ir = 0; ir < rhopw->nrxx; ir++)
+    {
+        charge->rho[0][ir] = -1.0;
+    }
+    EXPECT_FALSE(charge->check_mixed_density(sum, rmin));
+    EXPECT_LT(rmin, 0.0);
+    charge->restore_rho_from_save();
+    EXPECT_TRUE(charge->check_mixed_density(sum, rmin));
+    EXPECT_NEAR(sum, 8.0, 1e-10);
+
+    // Non-finite density must be rejected.
+    charge->rho[0][0] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(charge->check_mixed_density(sum, rmin));
+
+    // Runaway positive integral (> 4*nelec) must be rejected.
+    for (int ir = 0; ir < rhopw->nrxx; ir++)
+    {
+        charge->rho[0][ir] = 1.0e6;
+    }
+    EXPECT_FALSE(charge->check_mixed_density(sum, rmin));
 }
 
