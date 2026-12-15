@@ -85,9 +85,14 @@ AddTest(
     ../../../source_base/timer.cpp
     ../../../source_base/libm/branred.cpp
     ../../../source_base/libm/sincos.cpp
-    ../../../source_base/module_fft/fft_bundle.cpp
-    ../../../source_base/module_fft/fft_cpu.cpp
-    ${FFT_SRC}
+  ../../../source_base/module_fft/fft_bundle.cpp
+  ../../../source_base/module_fft/fft_cpu.cpp
+  ${FFT_SRC}
+)
+
+AddTest(
+  TARGET MODULE_HAMILT_XCTest_NCGGA_RADIAL
+  SOURCES test_xc_ncgga_radial.cpp ../xc_ncgga_radial.cpp
 )
 
 AddTest(
