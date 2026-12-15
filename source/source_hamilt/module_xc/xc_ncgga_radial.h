@@ -46,11 +46,11 @@ struct NcggaSpinMapPoint
 };
 
 // Compose a raw total density t=n+rho_core with one radial magnetization map:
-//   a       = |t|,
+//   a       = max(t, 0),   (negative total density is treated as zero, not |t|)
 //   c       = min(radial.value, a),
 //   rho_up  = (a+c)/2,
 //   rho_down= (a-c)/2.
-// The Jacobian follows that exact graph. At the abs kink t=0 it selects zero;
+// The Jacobian follows that exact graph: for t<=0 it is zero (no sign flip);
 // at the clipping kink radial.value=a it selects the saturated branch. Eta and
 // the radial policy remain explicit in make_ncgga_radial_point.
 NcggaSpinMapPoint make_ncgga_spin_map_point(const double total_density, const NcggaRadialPoint& radial);

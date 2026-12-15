@@ -83,11 +83,14 @@ NcggaSpinMapPoint make_ncgga_spin_map_point(const double total_density, const Nc
 {
     NcggaSpinMapPoint point;
     point.radial = radial;
-    point.absolute_density = std::abs(total_density);
+    // Do not silently rectify a negative total density via |rho|: that flips
+    // density_sign and hides an unphysical (diverged) density. Clamp to zero so
+    // vacuum/negative regions map to zero spin densities with zero Jacobian.
+    point.absolute_density = std::max(0.0, total_density);
     point.clipped_magnitude = std::min(radial.value, point.absolute_density);
     point.spin_density[0] = 0.5 * (point.absolute_density + point.clipped_magnitude);
     point.spin_density[1] = 0.5 * (point.absolute_density - point.clipped_magnitude);
-    point.density_sign = total_density > 0.0 ? 1.0 : total_density < 0.0 ? -1.0 : 0.0;
+    point.density_sign = total_density > 0.0 ? 1.0 : 0.0;
     point.saturated = !(radial.value < point.absolute_density);
     return point;
 }

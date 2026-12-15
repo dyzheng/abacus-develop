@@ -31,6 +31,7 @@
 #include "source_hamilt/module_xc/xc_functional.h"
 #include "source_io/module_parameter/parameter.h"
 
+#include <cmath>
 #include <vector>
 
 Charge::Charge()
@@ -186,13 +187,32 @@ double Charge::sum_rho() const
     ModuleBase::TITLE("Charge", "sum_rho");
 
     double sum_rho = 0.0;
+    double rho_min = 0.0;
+    double rho_max = 0.0;
+    double negative_points = 0.0;
+    bool have_sample = false;
     int nspin0 = (nspin == 2) ? 2 : 1;
 
     for (int is = 0; is < nspin0; is++)
     {
         for (int ir = 0; ir < nrxx; ir++)
         {
-            sum_rho += this->rho[is][ir];
+            const double r = this->rho[is][ir];
+            sum_rho += r;
+            if (!have_sample)
+            {
+                rho_min = rho_max = r;
+                have_sample = true;
+            }
+            else
+            {
+                if (r < rho_min) rho_min = r;
+                if (r > rho_max) rho_max = r;
+            }
+            if (r < 0.0)
+            {
+                negative_points += 1.0;
+            }
         }
     }
 
@@ -201,14 +221,34 @@ double Charge::sum_rho() const
 
 #ifdef __MPI
     Parallel_Reduce::reduce_pool(sum_rho);
+    Parallel_Reduce::reduce_pool(negative_points);
+    Parallel_Reduce::reduce_min(rho_min);
+    Parallel_Reduce::reduce_max(rho_max);
 #endif
 
     // mohan fixed bug 2010-01-18,
     // sum_rho may be smaller than 1, like Na bcc.
-    if (sum_rho <= 0.1)
+    // Also catch non-finite densities: NaN compares false against 0.1, so a
+    // NaN/Inf charge density used to slip through this guard silently.
+    if (!std::isfinite(sum_rho) || sum_rho <= 0.1)
     {
-        GlobalV::ofs_warning << " sum_rho=" << sum_rho << std::endl;
-        ModuleBase::WARNING_QUIT("Charge::renormalize_rho", "Can't find even an electron!");
+        GlobalV::ofs_warning << " sum_rho=" << sum_rho
+                             << " (nelec=" << PARAM.inp.nelec
+                             << ", rho_min=" << rho_min
+                             << ", rho_max=" << rho_max
+                             << ", negative_points=" << negative_points << ")" << std::endl;
+        if (!std::isfinite(sum_rho))
+        {
+            ModuleBase::WARNING_QUIT(
+                "Charge::renormalize_rho",
+                "Charge density became non-finite (NaN/Inf) during SCF; the SCF diverged. "
+                "Check precision (single vs double), ecutwfc (r2SCAN-L needs a higher cutoff) and mixing.");
+        }
+        ModuleBase::WARNING_QUIT(
+            "Charge::renormalize_rho",
+            "Can't find even an electron! Charge density collapsed (sum_rho <= 0.1) during SCF. "
+            "This indicates large negative/positive density cancellation from a diverging SCF; "
+            "check precision/ecutwfc/mixing.");
     }
 
     return sum_rho;
