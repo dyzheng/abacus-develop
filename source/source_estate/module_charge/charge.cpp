@@ -71,6 +71,19 @@ void Charge::destroy()
 {
     if (allocate_rho || allocate_rho_final_scf) // LiuXh add 20180619
     {
+        if (allocate_rho_final_scf)
+        {
+            // init_final_scf allocates one block per spin; release them before
+            // the pointer arrays (the normal allocate() path points into
+            // _space_* and must not free per-spin entries).
+            for (int is = 0; is < PARAM.inp.nspin; ++is)
+            {
+                delete[] rho[is];
+                delete[] rhog[is];
+                delete[] rho_save[is];
+                delete[] rhog_save[is];
+            }
+        }
         delete[] rho;
         delete[] rhog;
         delete[] rho_save;

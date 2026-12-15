@@ -98,6 +98,20 @@ class XCTest_GRADCORR : public XCTest
             XC_Functional::gradcorr(et2,vt2,v2,&chr,&rhopw,&ucell,stress2,true,nspin2,domag,domag_z, 0, hybrid_alpha, hse_omega);
 
             XC_Functional::gradcorr(et4,vt4,v4,&chr,&rhopw,&ucell,stress4,false,nspin4,domag_true,domag_z, 0, hybrid_alpha, hse_omega);
+
+            delete[] rhopw.gcar;
+            for (int is = 0; is < 4; ++is)
+            {
+                delete[] chr.rho[is];
+            }
+            delete[] chr.rho;
+            for (int is = 0; is < 2; ++is)
+            {
+                delete[] chr.rhog[is];
+            }
+            delete[] chr.rhog;
+            delete[] chr.rho_core;
+            delete[] chr.rhog_core;
         }
 };
 
@@ -178,7 +192,8 @@ class XCTest_GRADWFC : public XCTest
             for (int ii = 0; ii < rhopw.npwk_max; ii++) {
                 gcar_wrapper[ii] = ModuleBase::Vector3<double>(0,0,0);
 }
-            kvec_c_wrapper = new ModuleBase::Vector3<double>(1,2,3);
+            kvec_c_wrapper = new ModuleBase::Vector3<double>[1];
+            kvec_c_wrapper[0] = ModuleBase::Vector3<double>(1,2,3);
 
             rhopw.gcar = gcar_wrapper;
             rhopw.kvec_c = kvec_c_wrapper;
@@ -193,6 +208,7 @@ class XCTest_GRADWFC : public XCTest
             grad = new std::complex<double>[15];
 
             XC_Functional::grad_wfc<std::complex<double>, base_device::DEVICE_CPU>(0, tpiba, &rhopw, rhog, grad);
+            delete[] rhopw.npwk;
         }
 };
 

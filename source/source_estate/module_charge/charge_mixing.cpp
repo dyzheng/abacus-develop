@@ -21,6 +21,12 @@ Charge_Mixing::~Charge_Mixing()
 		this->mixing = nullptr;
 	}
 
+	if(this->mixing_tau_obj != nullptr)
+	{
+		delete this->mixing_tau_obj;
+		this->mixing_tau_obj = nullptr;
+	}
+
 	if(this->mixing_highf != nullptr)
 	{
 		delete this->mixing_highf;
