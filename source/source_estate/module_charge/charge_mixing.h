@@ -101,6 +101,10 @@ class Charge_Mixing
      * @brief reset mixing, actually we only call init_mixing() to reset mixing instead of this function 
      */
     void mix_reset();
+
+    // Halve the mixing betas (and reset adaptive scales) after rejecting a
+    // pathological mixed density step.
+    void damp_after_reject();
     
     /**
      * @brief Set the smooth and dense grids

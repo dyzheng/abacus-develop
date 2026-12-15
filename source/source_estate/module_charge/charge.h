@@ -102,6 +102,14 @@ class Charge
 
     double sum_rho() const;
 
+    // Non-aborting check of the mixed density before renormalization. Returns
+    // false if any component is non-finite or the charge integral collapsed /
+    // exploded (used by the mixing rollback guard).
+    bool check_mixed_density(double& sum_out, double& rho_min_out) const;
+
+    // Restore rho/kin_r from the previous accepted density (rho_save/kin_r_save).
+    void restore_rho_from_save();
+
     void save_rho_before_sum_band();
 
 	// for non-linear core correction

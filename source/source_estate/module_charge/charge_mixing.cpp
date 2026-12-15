@@ -420,6 +420,22 @@ void Charge_Mixing::mix_reset()
     }
 }
 
+void Charge_Mixing::damp_after_reject()
+{
+    const double floor_beta = 0.01;
+    this->mixing_beta = std::max(floor_beta, 0.5 * this->mixing_beta);
+    this->mixing_beta_mag = std::max(floor_beta, 0.5 * this->mixing_beta_mag);
+    this->adaptive_base_beta = std::max(floor_beta, 0.5 * this->adaptive_base_beta);
+    this->adaptive_base_beta_mag = std::max(floor_beta, 0.5 * this->adaptive_base_beta_mag);
+    this->adaptive_beta_scale = 1.0;
+    this->adaptive_base_beta_tau = std::max(floor_beta, 0.5 * this->adaptive_base_beta_tau);
+    this->adaptive_beta_tau_scale = 1.0;
+    if (this->mixing_tau_obj != nullptr)
+    {
+        this->mixing_tau_obj->mixing_beta = std::max(floor_beta, 0.5 * this->mixing_tau_obj->mixing_beta);
+    }
+}
+
 bool Charge_Mixing::if_scf_oscillate(const int iteration, const double drho, const int iternum_used, const double threshold)
 {
     ModuleBase::TITLE("Charge_Mixing", "if_scf_oscillate");

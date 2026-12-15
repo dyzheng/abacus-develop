@@ -75,6 +75,7 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
             //----------charge mixing---------------
             // mixing will restart after p_chgmix->mixing_restart
             // steps
+            bool did_mix = false;
             if (inp.mixing_restart > 0 && iter == p_chgmix->mixing_restart_step - 1
                 && drho <= inp.mixing_restart)
             {
@@ -83,8 +84,37 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
             else
             {
                 p_chgmix->mix_rho(&chr); // update chr->rho by mixing
+                did_mix = true;
             }
-            if (inp.scf_thr_type == 2)
+
+            // Trust-region style guard: if the mixed density is non-finite,
+            // collapsed or exploded, reject this step, restore the previous
+            // density, reset the mixing history and halve the betas instead of
+            // letting renormalize_rho abort with a broken density.
+            bool rejected = false;
+            if (did_mix)
+            {
+                double mixed_sum = 0.0;
+                double mixed_min = 0.0;
+                if (!chr.check_mixed_density(mixed_sum, mixed_min))
+                {
+                    rejected = true;
+                    GlobalV::ofs_warning << " WARNING: rejected pathological mixed density"
+                                         << " (sum_rho=" << mixed_sum
+                                         << ", rho_min=" << mixed_min
+                                         << "); restoring previous density, resetting mixing, halving beta."
+                                         << std::endl;
+                    GlobalV::ofs_running << " WARNING: rejected pathological mixed density"
+                                         << " (sum_rho=" << mixed_sum
+                                         << ", rho_min=" << mixed_min
+                                         << "); restoring previous density, resetting mixing, halving beta."
+                                         << std::endl;
+                    chr.restore_rho_from_save();
+                    p_chgmix->mix_reset();
+                    p_chgmix->damp_after_reject();
+                }
+            }
+            if (!rejected && inp.scf_thr_type == 2)
             {
                 chr.renormalize_rho(); // renormalize rho in R-space would
                                                   // induce a error in K-space

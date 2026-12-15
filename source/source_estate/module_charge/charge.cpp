@@ -708,6 +708,59 @@ void Charge::save_rho_before_sum_band()
     return;
 }
 
+bool Charge::check_mixed_density(double& sum_out, double& rho_min_out) const
+{
+    bool finite = true;
+    double sum = 0.0;
+    double rmin = 0.0;
+    bool have_sample = false;
+    const int nspin0 = (this->nspin == 2) ? 2 : 1;
+    for (int is = 0; is < this->nspin; ++is)
+    {
+        for (int ir = 0; ir < this->nrxx; ++ir)
+        {
+            const double r = this->rho[is][ir];
+            if (!std::isfinite(r))
+            {
+                finite = false;
+            }
+            if (is < nspin0)
+            {
+                sum += r;
+                if (!have_sample)
+                {
+                    rmin = r;
+                    have_sample = true;
+                }
+                else if (r < rmin)
+                {
+                    rmin = r;
+                }
+            }
+        }
+    }
+    sum *= *this->omega_ / static_cast<double>(this->rhopw->nxyz);
+#ifdef __MPI
+    Parallel_Reduce::reduce_pool(sum);
+#endif
+    sum_out = sum;
+    rho_min_out = rmin;
+    // Reject non-finite, collapsed (<=0.1), or runaway (>4*nelec) charge density.
+    return finite && std::isfinite(sum) && sum > 0.1 && sum <= 4.0 * PARAM.inp.nelec;
+}
+
+void Charge::restore_rho_from_save()
+{
+    for (int is = 0; is < PARAM.inp.nspin; ++is)
+    {
+        ModuleBase::GlobalFunc::DCOPY(rho_save[is], rho[is], this->rhopw->nrxx);
+        if (XC_Functional::get_ked_flag())
+        {
+            ModuleBase::GlobalFunc::DCOPY(kin_r_save[is], kin_r[is], this->rhopw->nrxx);
+        }
+    }
+}
+
 double Charge::cal_rho2ne(const double* rho_in) const
 {
     assert(this->rhopw->nxyz > 0); // mohan add 2025-12-02
