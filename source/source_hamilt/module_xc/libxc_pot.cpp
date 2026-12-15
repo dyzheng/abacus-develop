@@ -15,6 +15,7 @@
 
 #include <xc.h>
 
+#include <algorithm>
 #include <vector>
 #include <complex>
 #include <cmath>
@@ -234,8 +235,13 @@ void XC_Functional_Libxc::gradcorr_ncl_meta_lca(const std::vector<int>& func_id,
         }
         else
         {
-            tau[ir * nspin] = 0.25 * (tau_trace + tau_proj);
-            tau[ir * nspin + 1] = 0.25 * (tau_trace - tau_proj);
+            // Robustness for noncollinear meta-GGA (r2SCAN-L): the projected
+            // spin kinetic densities are non-negative by construction, but a
+            // noisy gradient/Pauli tau (e.g. float32, low cutoff) can make
+            // |tau_proj| > tau_trace and produce a negative tau_s that
+            // destabilizes the Libxc meta-GGA potential. Clamp at zero.
+            tau[ir * nspin] = std::max(0.0, 0.25 * (tau_trace + tau_proj));
+            tau[ir * nspin + 1] = std::max(0.0, 0.25 * (tau_trace - tau_proj));
         }
     }
 
@@ -784,8 +790,13 @@ v_xc_meta_nspin4_lca(
         }
         else
         {
-            tau[ir * nspin] = 0.25 * (tau_trace + tau_proj);
-            tau[ir * nspin + 1] = 0.25 * (tau_trace - tau_proj);
+            // Robustness for noncollinear meta-GGA (r2SCAN-L): the projected
+            // spin kinetic densities are non-negative by construction, but a
+            // noisy gradient/Pauli tau (e.g. float32, low cutoff) can make
+            // |tau_proj| > tau_trace and produce a negative tau_s that
+            // destabilizes the Libxc meta-GGA potential. Clamp at zero.
+            tau[ir * nspin] = std::max(0.0, 0.25 * (tau_trace + tau_proj));
+            tau[ir * nspin + 1] = std::max(0.0, 0.25 * (tau_trace - tau_proj));
         }
     }
 
