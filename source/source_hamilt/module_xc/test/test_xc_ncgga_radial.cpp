@@ -60,6 +60,42 @@ TEST(NcggaRadial, NegativeDensityClampsToZero)
     EXPECT_NEAR(p.jacobian(1, 0), 0.0, 1e-12);
 }
 
+TEST(NcggaRadial, HomogeneousDegreeOneOutsideSplice)
+{
+    // For |m| > eta the radial map is linear and the smooth clipping/positive
+    // part are homogeneous degree 1, so rho_s(s*a, s*m) = s*rho_s(a, m). This
+    // is what makes the mapped-density XC stress formula exact under strain
+    // outside the |m| < eta C2 splice region.
+    std::mt19937 gen(777);
+    std::uniform_real_distribution<double> ud(0.0, 1.0);
+    const double eta = 1.0e-3;
+    int checked = 0;
+    for (int trial = 0; trial < 4000; ++trial)
+    {
+        std::array<double, 3> m = {{ud(gen) * 2 - 1, ud(gen) * 2 - 1, ud(gen) * 2 - 1}};
+        const double mmag = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+        if (mmag <= 2.0 * eta)
+        {
+            continue;
+        }
+        const double a = ud(gen) * 2.0 + 0.01;
+        auto value = [&](const double scale, const int spin) {
+            const std::array<double, 3> ms = {{m[0] * scale, m[1] * scale, m[2] * scale}};
+            const ModuleXC::NcggaRadialPoint rad = ModuleXC::make_ncgga_radial_point(ms, eta);
+            return ModuleXC::make_ncgga_spin_map_point(a * scale, rad).spin_density[spin];
+        };
+        for (const double scale : {0.5, 2.0})
+        {
+            for (int spin = 0; spin < 2; ++spin)
+            {
+                EXPECT_NEAR(value(scale, spin), scale * value(1.0, spin), 1e-12 * (1.0 + scale * a));
+            }
+        }
+        ++checked;
+    }
+    EXPECT_GT(checked, 1000);
+}
+
 TEST(NcggaRadial, JacobianMatchesFiniteDifference)
 {
     std::mt19937 gen(12345);
