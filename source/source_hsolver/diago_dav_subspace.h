@@ -75,6 +75,8 @@ class Diago_DavSubspace
     int notconv = 0;
 
     T* psi_in_iter = nullptr;
+    const HPsiFunc* active_hpsi = nullptr;
+    const HPsiFunc* active_spsi = nullptr;
 
     /// the product of H and psi in the reduced basis set
     T* hpsi = nullptr;
@@ -123,7 +125,7 @@ class Diago_DavSubspace
     void refresh(const int& dim,
                  const int& nband,
                  int& nbase,
-                 const Real* eigenvalue,
+                 Real* eigenvalue,
                  T* psi_iter,
                  T* hpsi,
                  T* spsi,

@@ -14,6 +14,10 @@
 #include <ATen/kernels/lapack.h>
 
 #include "source_hsolver/kernels/hegvd_op.h"
+#include "source_hsolver/kernels/certified_full_rank.hpp"
+#include "source_hsolver/kernels/accurate_whitener.hpp"
+#include "source_hsolver/kernels/incremental_whitener.hpp"
+#include "source_hsolver/kernels/overlap_condition.hpp"
 #include "source_hsolver/diag_hs_para.h"
 #include "source_hsolver/kernels/bpcg_kernel_op.h" // normalize_op, precondition_op, apply_eigenvalues_op
 
@@ -120,6 +124,8 @@ int Diago_DavSubspace<T, Device>::diag_once(const HPsiFunc& hpsi_func,
                                             const std::vector<double>& ethr_band)
 {
     ModuleBase::timer::start("Diago_DavSubspace", "diag_once");
+    this->active_hpsi = &hpsi_func;
+    this->active_spsi = &spsi_func;
 
     // the eigenvalues in dav iter
     std::vector<Real> eigenvalue_iter(this->nbase_x, 0.0);
@@ -255,6 +261,11 @@ int Diago_DavSubspace<T, Device>::diag_once(const HPsiFunc& hpsi_func,
                 // update this->psi_in_iter according to psi_in
                 syncmem_complex_2d_op()(this->psi_in_iter, this->dim, psi_in, psi_in_dmax, this->dim, this->n_band);
 
+                std::vector<bool> was_unconverged(this->n_band, false);
+                for (int i = 0; i < this->notconv; ++i)
+                    was_unconverged[unconv[i]] = true;
+                std::vector<Real> before_restart(eigenvalue_in_hsolver,
+                                                 eigenvalue_in_hsolver + this->n_band);
                 this->refresh(this->dim,
                               this->n_band,
                               nbase,
@@ -266,6 +277,17 @@ int Diago_DavSubspace<T, Device>::diag_once(const HPsiFunc& hpsi_func,
                               this->scc,
                               this->vcc);
 
+                // Retain unconverged states and re-open any previously
+                // converged state whose Ritz value changed at restart.
+                this->notconv = 0;
+                for (int band = 0; band < this->n_band; ++band)
+                {
+                    const bool changed = std::abs(eigenvalue_in_hsolver[band] - before_restart[band])
+                                         >= ethr_band[band];
+                    eigenvalue_iter[band] = eigenvalue_in_hsolver[band];
+                    if (was_unconverged[band] || changed)
+                        unconv[this->notconv++] = band;
+                }
                 ModuleBase::timer::end("Diago_DavSubspace", "last");
             }
         }
@@ -661,7 +683,248 @@ void Diago_DavSubspace<T, Device>::diag_zhegvx(const int& nbase,
     ModuleBase::timer::start("Diago_DavSubspace", "diag_zhegvx");
     assert(nbase_x >= std::max(1, nbase));
 
-    if (this->device == base_device::GpuDevice)
+    bool accurate_projection_handled = false;
+#if defined(__CUDA) || defined(__ROCM)
+    if constexpr (std::is_same<T, std::complex<float>>::value &&
+                  std::is_same<Device, base_device::DEVICE_GPU>::value)
+    {
+        using D=std::complex<double>;
+        const size_t projected=static_cast<size_t>(nbase_x)*nbase;
+        const size_t columns=static_cast<size_t>(this->dim)*nbase;
+        int need_accurate=0;
+        if(this->diag_comm.rank==0)
+        {
+            try
+            {
+                std::vector<T> original(projected), factor;
+                syncmem_d2h_op()(original.data(),scc,projected);
+                factor=original;
+                int info=0;
+                container::lapackConnector::potrf('U',nbase,factor.data(),nbase_x,info);
+                if(info<0) throw std::runtime_error("overlap Cholesky input invalid");
+                if(info>0) need_accurate=1;
+                else
+                {
+                    const Real tol=Real(8)*std::numeric_limits<Real>::epsilon();
+                    if(davidson_rank::condition<T,Real>(nbase,nbase_x,original.data(),factor.data())<=tol)
+                        need_accurate=1;
+                    for(int j=0;j<nbase;++j)
+                    {
+                        const size_t k=j+size_t(j)*nbase_x;
+                        const Real pivot=std::abs(factor[k]), scale=std::abs(original[k]);
+                        if(!std::isfinite(pivot) || !std::isfinite(scale) || scale<=0 || pivot*pivot<=tol*scale)
+                            need_accurate=1;
+                    }
+                }
+            }
+            catch(const std::exception& e)
+            {
+                std::cerr << "Davidson overlap probe failed: " << e.what() << std::endl;
+                need_accurate=-1;
+            }
+        }
+#ifdef __MPI
+        if(this->diag_comm.nproc>1) MPI_Bcast(&need_accurate,1,MPI_INT,0,this->diag_comm.comm);
+#endif
+        if(need_accurate<0) throw std::runtime_error("Davidson overlap probe failed");
+        if(need_accurate>0)
+        {
+            struct DeviceBuffers
+            {
+                D *basis=nullptr,*action=nullptr,*h=nullptr,*s=nullptr,*x=nullptr;
+                ~DeviceBuffers() {
+                    if(basis) base_device::memory::delete_memory_op<D,Device>()(basis);
+                    if(action) base_device::memory::delete_memory_op<D,Device>()(action);
+                    if(h) base_device::memory::delete_memory_op<D,Device>()(h);
+                    if(s) base_device::memory::delete_memory_op<D,Device>()(s);
+                    if(x) base_device::memory::delete_memory_op<D,Device>()(x);
+                }
+            } buf;
+            base_device::memory::resize_memory_op<D,Device>()(buf.basis,columns);
+            base_device::memory::resize_memory_op<D,Device>()(buf.action,columns);
+            base_device::memory::resize_memory_op<D,Device>()(buf.h,projected);
+            base_device::memory::resize_memory_op<D,Device>()(buf.s,projected);
+            base_device::memory::set_memory_op<D,Device>()(buf.h,0,projected);
+            base_device::memory::set_memory_op<D,Device>()(buf.s,0,projected);
+            std::vector<D> h64(projected),s64(projected);
+            const D one(1,0),zero(0,0);
+            auto project=[&](bool want_h, bool want_s, bool recast_basis) {
+                if(recast_basis)
+                    base_device::memory::cast_memory_op<D,T,Device,Device>()(buf.basis,this->psi_in_iter,columns);
+                if(want_h) {
+                    base_device::memory::cast_memory_op<D,T,Device,Device>()(buf.action,this->hpsi,columns);
+                    ModuleBase::gemm_op<D,Device>()('C','N',nbase,nbase,this->dim,&one,
+                                                   buf.basis,this->dim,buf.action,this->dim,&zero,buf.h,nbase_x);
+                    base_device::memory::synchronize_memory_op<D,base_device::DEVICE_CPU,Device>()(h64.data(),buf.h,projected);
+#ifdef __MPI
+                    if(this->diag_comm.nproc>1)
+                    {
+                        assert(this->diag_comm.comm==POOL_WORLD);
+                        Parallel_Reduce::reduce_pool(h64.data(),static_cast<int>(projected));
+                    }
+#endif
+                }
+                if(want_s) {
+                    base_device::memory::cast_memory_op<D,T,Device,Device>()(buf.action,this->spsi,columns);
+                    ModuleBase::gemm_op<D,Device>()('C','N',nbase,nbase,this->dim,&one,
+                                                   buf.basis,this->dim,buf.action,this->dim,&zero,buf.s,nbase_x);
+                    base_device::memory::synchronize_memory_op<D,base_device::DEVICE_CPU,Device>()(s64.data(),buf.s,projected);
+#ifdef __MPI
+                    if(this->diag_comm.nproc>1)
+                    {
+                        assert(this->diag_comm.comm==POOL_WORLD);
+                        Parallel_Reduce::reduce_pool(s64.data(),static_cast<int>(projected));
+                    }
+#endif
+                }
+            };
+            auto hermitize_projected=[&](std::vector<D>& a) {
+                for(int j=0;j<nbase;++j) {
+                    a[j+size_t(j)*nbase_x]=D(a[j+size_t(j)*nbase_x].real(),0);
+                    for(int i=0;i<j;++i) {
+                        D z=(a[i+size_t(j)*nbase_x]+std::conj(a[j+size_t(i)*nbase_x]))*.5;
+                        a[i+size_t(j)*nbase_x]=z; a[j+size_t(i)*nbase_x]=std::conj(z);
+                    }
+                }
+            };
+            // Preserve the pre-transform H/S block. If whitening changes only
+            // appended vectors, their projected tails can be refreshed alone.
+            project(true,true,true);
+            std::vector<D> transform;
+            int whiten=0;
+            int incremental=0;
+            const int stable_old=nbase-this->notconv;
+            if(this->diag_comm.rank==0)
+            {
+                try {
+                    hermitize_projected(s64);
+                    // Repair only the new block when the existing physical
+                    // basis remains resolvable; use full whitening as fallback.
+                    if(stable_old>0 && stable_old<nbase && stable_old+this->notconv==nbase &&
+                       davidson_rank::make_incremental_whitener(nbase,nbase_x,stable_old,s64.data(),transform)) {
+                        whiten=1;
+                        incremental=1;
+                    } else {
+                        transform.clear();
+                        whiten=davidson_rank::make_accurate_whitener(nbase,nbase_x,s64.data(),transform) ? 1 : 0;
+                    }
+                } catch(const std::exception& e) {
+                    std::cerr << "Davidson whitening failed: " << e.what() << std::endl; whiten=-1;
+                }
+            }
+#ifdef __MPI
+            if(this->diag_comm.nproc>1) {
+                MPI_Bcast(&whiten,1,MPI_INT,0,this->diag_comm.comm);
+                MPI_Bcast(&incremental,1,MPI_INT,0,this->diag_comm.comm);
+            }
+#endif
+            if(whiten<0) throw std::runtime_error("Davidson overlap cannot be whitened safely");
+            if(whiten>0)
+            {
+                const int first=incremental ? stable_old : 0;
+                const int changed=nbase-first;
+                const size_t transform_size=size_t(nbase)*changed;
+                const size_t changed_columns=size_t(this->dim)*changed;
+                if(this->diag_comm.rank!=0) transform.resize(transform_size);
+#ifdef __MPI
+                if(this->diag_comm.nproc>1)
+                    MPI_Bcast(transform.data(),static_cast<int>(transform_size),Parallel_Reduce::MPI_Type<D>::value,0,this->diag_comm.comm);
+#endif
+                base_device::memory::resize_memory_op<D,Device>()(buf.x,transform_size);
+                base_device::memory::synchronize_memory_op<D,Device,base_device::DEVICE_CPU>()(buf.x,transform.data(),transform_size);
+                ModuleBase::gemm_op<D,Device>()('N','N',this->dim,changed,nbase,&one,
+                                               buf.basis,this->dim,buf.x,nbase,&zero,buf.action,this->dim);
+                base_device::memory::cast_memory_op<T,D,Device,Device>()(this->psi_in_iter+size_t(first)*this->dim,buf.action,changed_columns);
+                if(!this->active_hpsi || !this->active_spsi) throw std::runtime_error("missing H/S operator callbacks");
+                (*this->active_hpsi)(this->psi_in_iter+size_t(first)*this->dim,this->hpsi+size_t(first)*this->dim,this->dim,changed);
+                (*this->active_spsi)(this->psi_in_iter+size_t(first)*this->dim,this->spsi+size_t(first)*this->dim,this->dim,changed);
+                if(incremental) {
+                    base_device::memory::cast_memory_op<D,T,Device,Device>()(
+                        buf.basis+size_t(first)*this->dim,
+                        this->psi_in_iter+size_t(first)*this->dim,changed_columns);
+                    const size_t tail_size=size_t(nbase)*changed;
+                    std::vector<D> tail_h(tail_size),tail_s(tail_size);
+                    base_device::memory::resize_memory_op<D,Device>()(buf.x,tail_size);
+                    base_device::memory::cast_memory_op<D,T,Device,Device>()(
+                        buf.action+size_t(first)*this->dim,
+                        this->hpsi+size_t(first)*this->dim,changed_columns);
+                    ModuleBase::gemm_op<D,Device>()('C','N',nbase,changed,this->dim,&one,
+                                                   buf.basis,this->dim,
+                                                   buf.action+size_t(first)*this->dim,this->dim,
+                                                   &zero,buf.x,nbase);
+                    base_device::memory::synchronize_memory_op<D,base_device::DEVICE_CPU,Device>()(
+                        tail_h.data(),buf.x,tail_size);
+                    base_device::memory::cast_memory_op<D,T,Device,Device>()(
+                        buf.action+size_t(first)*this->dim,
+                        this->spsi+size_t(first)*this->dim,changed_columns);
+                    ModuleBase::gemm_op<D,Device>()('C','N',nbase,changed,this->dim,&one,
+                                                   buf.basis,this->dim,
+                                                   buf.action+size_t(first)*this->dim,this->dim,
+                                                   &zero,buf.x,nbase);
+                    base_device::memory::synchronize_memory_op<D,base_device::DEVICE_CPU,Device>()(
+                        tail_s.data(),buf.x,tail_size);
+#ifdef __MPI
+                    if(this->diag_comm.nproc>1) {
+                        assert(this->diag_comm.comm==POOL_WORLD);
+                        Parallel_Reduce::reduce_pool(tail_h.data(),static_cast<int>(tail_size));
+                        Parallel_Reduce::reduce_pool(tail_s.data(),static_cast<int>(tail_size));
+                    }
+#endif
+                    for(int j=0;j<changed;++j) {
+                        const int col=first+j;
+                        for(int i=0;i<nbase;++i) {
+                            const D hv=tail_h[i+size_t(j)*nbase];
+                            const D sv=tail_s[i+size_t(j)*nbase];
+                            h64[i+size_t(col)*nbase_x]=hv;
+                            h64[col+size_t(i)*nbase_x]=std::conj(hv);
+                            s64[i+size_t(col)*nbase_x]=sv;
+                            s64[col+size_t(i)*nbase_x]=std::conj(sv);
+                        }
+                    }
+                    hermitize_projected(h64);
+                    hermitize_projected(s64);
+                } else {
+                    project(true,true,true);
+                }
+                // Refresh the float caches from the globally reduced, accurate
+                // matrices; avoid repeating both float GEMMs and MPI reductions.
+                base_device::memory::synchronize_memory_op<D,Device,base_device::DEVICE_CPU>()(buf.h,h64.data(),projected);
+                base_device::memory::synchronize_memory_op<D,Device,base_device::DEVICE_CPU>()(buf.s,s64.data(),projected);
+                base_device::memory::cast_memory_op<T,D,Device,Device>()(this->hcc,buf.h,projected);
+                base_device::memory::cast_memory_op<T,D,Device,Device>()(this->scc,buf.s,projected);
+                if(this->diag_comm.rank==0) {
+                    static unsigned long count=0; ++count;
+                    if(count<=5 || count%100==0)
+                        std::cerr << "Davidson full-rank basis whitening: n=" << nbase << " events=" << count << std::endl;
+                }
+            }
+            // H/S were projected before the whitening decision.
+            int solve_error=0;
+            if(this->diag_comm.rank==0)
+            {
+                try {
+                    hermitize_projected(h64); hermitize_projected(s64);
+                    std::vector<D> verify;
+                    if(whiten>0 && davidson_rank::make_accurate_whitener(nbase,nbase_x,s64.data(),verify))
+                        throw std::runtime_error("whitened basis remains ill-conditioned");
+                    std::vector<T> vectors(projected,T(0));
+                    davidson_rank::certified_full_rank(nbase,nbase_x,nband,h64.data(),s64.data(),
+                                                        (*eigenvalue_iter).data(),vectors.data());
+                    syncmem_h2d_op()(this->vcc,vectors.data(),projected);
+                } catch(const std::exception& e) {
+                    std::cerr << "Accurate Davidson projection failed: " << e.what() << std::endl; solve_error=1;
+                }
+            }
+#ifdef __MPI
+            if(this->diag_comm.nproc>1) MPI_Bcast(&solve_error,1,MPI_INT,0,this->diag_comm.comm);
+#endif
+            if(solve_error) throw std::runtime_error("accurate Davidson projection failed on pool root");
+            accurate_projection_handled=true;
+        }
+    }
+#endif
+
+    if (!accurate_projection_handled && this->device == base_device::GpuDevice)
     {
 #if defined(__CUDA) || defined(__ROCM)
         if (this->diag_comm.rank == 0)
@@ -687,7 +950,7 @@ void Diago_DavSubspace<T, Device>::diag_zhegvx(const int& nbase,
         }
 #endif
     }
-    else
+    else if (!accurate_projection_handled)
     {
         if (this->diag_subspace == 0)
         {
@@ -813,7 +1076,7 @@ template <typename T, typename Device>
 void Diago_DavSubspace<T, Device>::refresh(const int& dim,
                                            const int& nband,
                                            int& nbase,
-                                           const Real* eigenvalue_in_hsolver,
+                                           Real* eigenvalue_in_hsolver,
                                            //    const psi::Psi<T, Device>& psi,
                                            T* psi_iter,
                                            T* hpsi,
@@ -868,34 +1131,41 @@ void Diago_DavSubspace<T, Device>::refresh(const int& dim,
     // update spsi
     syncmem_complex_op()(spsi, psi_iter + nband * this->dim, this->dim * nband);
 
-    nbase = nband;
-
-    // set hcc/scc/vcc to 0
-    setmem_complex_2d_op()(hcc, this->nbase_x, 0, nbase, nbase);
-    setmem_complex_2d_op()(scc, this->nbase_x, 0, nbase, nbase);
-    setmem_complex_2d_op()(vcc, this->nbase_x, 0, nbase, nbase);
-
-    if (this->device == base_device::GpuDevice)
+    if constexpr (std::is_same<T, std::complex<float>>::value)
     {
-#if defined(__CUDA) || defined(__ROCM)
-        // this->d_eigenvalue was last synced inside cal_grad, i.e. BEFORE the
-        // latest diag_zhegvx. eigenvalue_in_hsolver holds the up-to-date
-        // eigenvalues, so refresh the device copy here; otherwise the restarted
-        // subspace Hamiltonian gets a stale diagonal and the Davidson
-        // iteration diverges on GPU.
-        syncmem_var_h2d_op()(this->d_eigenvalue, eigenvalue_in_hsolver, nband);
-#endif
-        refresh_hcc_scc_vcc_op<T, Device>()(nbase, hcc, scc, vcc, this->nbase_x, this->d_eigenvalue, this->one_);
+        // In single precision, recompute both projected matrices from the actual
+        // basis and cached H/S actions, then perform a rank-aware Rayleigh-Ritz solve.
+        nbase = 0;
+        this->cal_elem(dim, nbase, nband, psi_iter, spsi, hpsi, hcc, scc);
+        std::vector<Real> restart_eigenvalue(this->nbase_x, 0.0);
+        this->diag_zhegvx(nbase, nband, hcc, scc, this->nbase_x, &restart_eigenvalue, vcc);
+        for (int band = 0; band < nband; ++band)
+            eigenvalue_in_hsolver[band] = restart_eigenvalue[band];
     }
     else
     {
-        for (int i = 0; i < nbase; i++)
+        nbase = nband;
+        setmem_complex_2d_op()(hcc, this->nbase_x, 0, nbase, nbase);
+        setmem_complex_2d_op()(scc, this->nbase_x, 0, nbase, nbase);
+        setmem_complex_2d_op()(vcc, this->nbase_x, 0, nbase, nbase);
+        if (this->device == base_device::GpuDevice)
         {
-            hcc[i * this->nbase_x + i] = eigenvalue_in_hsolver[i];
-            scc[i * this->nbase_x + i] = this->one[0];
-            vcc[i * this->nbase_x + i] = this->one[0];
+#if defined(__CUDA) || defined(__ROCM)
+            syncmem_var_h2d_op()(this->d_eigenvalue, eigenvalue_in_hsolver, nband);
+#endif
+            refresh_hcc_scc_vcc_op<T, Device>()(nbase, hcc, scc, vcc, this->nbase_x, this->d_eigenvalue, this->one_);
+        }
+        else
+        {
+            for (int i = 0; i < nbase; i++)
+            {
+                hcc[i * this->nbase_x + i] = eigenvalue_in_hsolver[i];
+                scc[i * this->nbase_x + i] = this->one[0];
+                vcc[i * this->nbase_x + i] = this->one[0];
+            }
         }
     }
+
     ModuleBase::timer::end("Diago_DavSubspace", "refresh");
 
     return;

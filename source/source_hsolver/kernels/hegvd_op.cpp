@@ -1,9 +1,14 @@
 #include "source_hsolver/kernels/hegvd_op.h"
+#include "source_hsolver/kernels/rank_revealing.hpp"
+#include "source_hsolver/kernels/overlap_condition.hpp"
 #include "source_base/module_container/base/third_party/lapack.h"
 
 #include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <vector>
 
 namespace lapackConnector = container::lapackConnector; // see "source_base/module_container/base/third_party/lapack.h"
 
@@ -295,33 +300,48 @@ struct hegvx_op<T, base_device::DEVICE_CPU>
             info);
 
         lwork = int(get_real(work[0]));
+        if (info != 0 || lwork < 1) throw std::runtime_error("HEGVX workspace query failed");
         delete[] work;
         work = new T[lwork];
 
-        lapackConnector::hegvx(1,
-                                'V',
-                                'I',
-                                'U',
-                                nbase,
-                                hcc,
-                                ldh,
-                                scc,
-                                ldh,
-                                0.0,
-                                0.0,
-                                1,
-                                m,
-                                0.0,
-                                mm,
-                                eigenvalue,
-                                vcc,
-                                ldh,
-                                work,
-                                lwork,
-                                rwork,
-                                iwork,
-                                ifail,
-                                info);
+        // The ordinary solve overwrites both matrices. Keep a copy so that a
+        // numerically rank-deficient overlap can be handled in its full span.
+        const size_t matrix_size = static_cast<size_t>(nbase) * ldh;
+        const std::vector<T> original_h(hcc, hcc + matrix_size);
+        const std::vector<T> original_s(scc, scc + matrix_size);
+        mm = 0;
+        info = 0;
+        lapackConnector::hegvx(1, 'V', 'I', 'U', nbase, hcc, ldh, scc, ldh,
+                                0.0, 0.0, 1, m, 0.0, mm, eigenvalue, vcc, ldh,
+                                work, lwork, rwork, iwork, ifail, info);
+        bool unstable = false;
+        if (info == 0 && mm == m)
+        {
+            const Real tolerance = Real(8) * std::numeric_limits<Real>::epsilon();
+            const Real rcond = davidson_rank::condition<T, Real>(nbase, ldh, original_s.data(), scc);
+            if (rcond <= tolerance) unstable = true;
+            for (int j = 0; j < nbase; ++j)
+            {
+                const size_t idx = static_cast<size_t>(j) * ldh + j;
+                const Real pivot = std::abs(scc[idx]);
+                const Real scale = std::abs(original_s[idx]);
+                if (!std::isfinite(pivot) || !std::isfinite(scale) || scale <= Real(0)
+                    || pivot * pivot <= tolerance * scale)
+                {
+                    unstable = true;
+                    break;
+                }
+            }
+        }
+        if (info > nbase || unstable)
+        {
+            throw std::runtime_error("ill-conditioned overlap requires accurate projection from basis/actions");
+        }
+        else if (info != 0 || mm != m)
+        {
+            throw std::runtime_error("HEGVX failed: info=" + std::to_string(info)
+                                     + ", found=" + std::to_string(mm) + ", requested=" + std::to_string(m));
+        }
 
         delete[] work;
         delete[] rwork;
