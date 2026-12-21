@@ -183,6 +183,12 @@ if(ENABLE_MPI)
   )
 endif()
 
+AddTest(
+  TARGET MODULE_HSOLVER_dav_rank
+  LIBS base device container
+  SOURCES diago_dav_rank_test.cpp
+)
+
 find_program(BASH bash)
 if (ENABLE_MPI)
   add_test(NAME MODULE_HSOLVER_cg_parallel

@@ -442,35 +442,41 @@ bool DiagoCG<T, Device>::update_psi(const ct::Tensor& pphi,
                                                   cost,
                                                   cg.data<T>(),
                                                   sint_norm);
+    ModuleBase::vector_add_vector_op<T, Device>()(this->n_basis_,
+                                                  sphi.data<T>(),
+                                                  sphi.data<T>(),
+                                                  cost,
+                                                  scg.data<T>(),
+                                                  sint_norm);
 
-    if (std::abs(eigen - e0) < ethreshold)
+    const bool conv = std::abs(eigen - e0) < ethreshold;
+    if (!conv)
     {
-        // ModuleBase::timer::start("DiagoCG","update");
-        return true;
-    }
-    else
-    {
-        // for (int i = 0; i < this->n_basis_; i++)
-        // {
-        //     this->sphi[i] = this->sphi[i] * cost + sint_norm * this->scg[i];
-        //     this->hphi[i] = this->hphi[i] * cost + sint_norm * this->pphi[i];
-        // }
-
-        // haozhihan replace this 2022-10-6
-        ModuleBase::vector_add_vector_op<T, Device>()(this->n_basis_,
-                                                      sphi.data<T>(),
-                                                      sphi.data<T>(),
-                                                      cost,
-                                                      scg.data<T>(),
-                                                      sint_norm);
         ModuleBase::vector_add_vector_op<T, Device>()(this->n_basis_,
                                                       hphi.data<T>(),
                                                       hphi.data<T>(),
                                                       cost,
                                                       pphi.data<T>(),
                                                       sint_norm);
-        return false;
     }
+
+    // CG_CAND_A: restore unit S-norm after the rotation. The rotation formula
+    // assumes <phi|S|phi> = 1 and <phi|S|cg> = 0; in single precision these
+    // invariants drift, especially for near-degenerate bands taking many
+    // iterations, so renormalize phi, sphi and hphi together.
+    const Real phi_norm
+        = ModuleBase::dot_real_op<T, Device>()(this->n_basis_, phi_m.data<T>(), sphi.data<T>());
+    if (phi_norm > Real(1.0e-30))
+    {
+        const Real inv_norm = Real(1.0) / std::sqrt(phi_norm);
+        ModuleBase::vector_mul_real_op<T, Device>()(this->n_basis_, phi_m.data<T>(), phi_m.data<T>(), inv_norm);
+        ModuleBase::vector_mul_real_op<T, Device>()(this->n_basis_, sphi.data<T>(), sphi.data<T>(), inv_norm);
+        if (!conv)
+        {
+            ModuleBase::vector_mul_real_op<T, Device>()(this->n_basis_, hphi.data<T>(), hphi.data<T>(), inv_norm);
+        }
+    }
+    return conv;
 }
 
 template <typename T, typename Device>
