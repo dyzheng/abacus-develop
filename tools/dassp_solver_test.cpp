@@ -293,6 +293,324 @@ void test_occupied_projector_generalized()
     check(frob < 1e-10, "P == x x^H", frob);
 }
 
+void test_response_metric()
+{
+    std::printf("10. chi0 response metric\n");
+    // Diagonal H with eigenbasis e_i; occupations 1,1,0,0 from Y.
+    const Mat H = dassp::diag_real({0.0, 1.0, 2.0, 3.0});
+    const Mat Y = dassp::diag_real({1.0, 1.0, 0.0, 0.0});
+    Mat G = dassp::zero_mat(4);
+    // Diagonal plus occupied-occupied, virtual-virtual, and occ-virt entries.
+    G[0][0] = cd(0.2, 0.0);
+    G[1][1] = cd(-0.3, 0.0);
+    G[2][2] = cd(0.5, 0.0);
+    G[3][3] = cd(0.1, 0.0);
+    const cd pairs[6][2] = {{cd(0.7, 0.2), cd(0.7, 0.2)},
+                             {cd(-0.4, 0.6), cd(-0.4, 0.6)},
+                             {cd(1.1, -0.3), cd(1.1, -0.3)},
+                             {cd(-0.5, 0.8), cd(-0.5, 0.8)},
+                             {cd(0.9, 0.1), cd(0.9, 0.1)},
+                             {cd(0.3, -0.7), cd(0.3, -0.7)}};
+    // Fill explicit Hermitian pairs: 01 (occ-occ), 23 (virt-virt), 02,03,12,13.
+    G[0][1] = pairs[0][0];
+    G[1][0] = std::conj(pairs[0][0]);
+    G[2][3] = pairs[1][0];
+    G[3][2] = std::conj(pairs[1][0]);
+    G[0][2] = pairs[2][0];
+    G[2][0] = std::conj(pairs[2][0]);
+    G[0][3] = pairs[3][0];
+    G[3][0] = std::conj(pairs[3][0]);
+    G[1][2] = pairs[4][0];
+    G[2][1] = std::conj(pairs[4][0]);
+    G[1][3] = pairs[5][0];
+    G[3][1] = std::conj(pairs[5][0]);
+
+    const Mat R = dassp::response_metric_apply(H, Y, G, 0.0);
+    Mat Rexp = dassp::zero_mat(4);
+    const double ev[4] = {0.0, 1.0, 2.0, 3.0};
+    const double occ[4] = {1.0, 1.0, 0.0, 0.0};
+    for (int i = 0; i < 4; ++i)
+    {
+        for (int j = 0; j < 4; ++j)
+        {
+            // Branch: only pairs with different occupations respond.
+            if (i != j && std::fabs(occ[i] - occ[j]) > 1e-14)
+            {
+                const double coef = (occ[i] - occ[j]) / (ev[j] - ev[i]);
+                Rexp[i][j] = coef * G[i][j];
+            }
+        }
+    }
+    const double err = dassp::frob_diff(R, Rexp);
+    check(err < 1e-10, "R(G) matches (f_i-f_j)/(eps_j-eps_i) G_ij", err);
+    // Trace of the density response must vanish.
+    const double trR = std::abs(dassp::herm_trace(dassp::identity_mat(4), R));
+    check(trR < 1e-10, "Tr(R(G)) == 0", trR);
+    // Descent inner product <G,R(G)> = sum coef |G_ij|^2 > 0, so Y -= eta R
+    // decreases the energy (Tr(G*(-R)) < 0).
+    const double gr = dassp::herm_trace(G, R);
+    check(gr > 0.0, "<G,R(G)> > 0 (descent direction)", gr);
+    // Occ-occ/virt-virt blocks must be annihilated in the H eigenbasis.
+    Mat Gsame = dassp::zero_mat(4);
+    Gsame[0][1] = cd(1.0, 0.2);
+    Gsame[1][0] = std::conj(Gsame[0][1]);
+    Gsame[2][3] = cd(0.8, -0.1);
+    Gsame[3][2] = std::conj(Gsame[2][3]);
+    const Mat Rsame = dassp::response_metric_apply(H, Y, Gsame, 0.0);
+    check(dassp::frob_diff(Rsame, dassp::zero_mat(4)) < 1e-12,
+          "same-occupation blocks give zero response",
+          dassp::frob_diff(Rsame, dassp::zero_mat(4)));
+}
+
+void test_response_metric_regularization()
+{
+    std::printf("11. chi0 degenerate-pair regularization\n");
+    const Mat H = dassp::diag_real({0.0, 0.0, 2.0});
+    const Mat Y = dassp::diag_real({1.0, 0.0, 0.0});
+    Mat G = dassp::zero_mat(3);
+    G[0][1] = cd(1.0, 0.0);
+    G[1][0] = cd(1.0, 0.0);
+    const Mat R0 = dassp::response_metric_apply(H, Y, G, 0.0);
+    check(std::isfinite(std::abs(R0[0][1].real())) && std::abs(R0[0][1]) < 1e-12,
+          "zero denominator without regularization gives zero", std::abs(R0[0][1]));
+    const double reg = 1e-3;
+    const Mat Rreg = dassp::response_metric_apply(H, Y, G, reg);
+    check(std::isfinite(std::abs(Rreg[0][1].real())),
+          "regularized degenerate response is finite", std::abs(Rreg[0][1]));
+    check(std::abs(Rreg[0][1].real() - 1.0 / reg) < 1e-6,
+          "regularized coefficient uses denominator floor", Rreg[0][1].real());
+}
+
+void test_response_metric_generalized()
+{
+    std::printf("12. generalized-metric chi0 response (S != I)\n");
+    // Lower-triangular Cholesky factor L; S = L L^H; build AO quantities from
+    // their orthonormal tilde-basis counterparts.
+    Mat L = dassp::zero_mat(2);
+    L[0][0] = cd(2.0, 0.0);
+    L[1][0] = cd(0.5, 0.1);
+    L[1][1] = cd(1.3, 0.0);
+    const Mat S = dassp::mat_mul(L, dassp::mat_conj_transpose(L));
+    const Mat Ht = dassp::diag_real({-1.0, 2.0});
+    const Mat Yt = dassp::diag_real({0.8, 0.2});
+    const double temperature = 0.3;
+    Mat Gt = dassp::zero_mat(2);
+    Gt[0][0] = cd(0.3, 0.0);
+    Gt[1][1] = cd(-0.4, 0.0);
+    Gt[0][1] = cd(1.0, 0.2);
+    Gt[1][0] = std::conj(Gt[0][1]);
+    const Mat Linv = dassp::forward_solve_lower(L, eye(2));
+    const Mat LinvH = dassp::mat_conj_transpose(Linv);
+    const Mat Lh = dassp::mat_conj_transpose(L);
+    const Mat H_AO = dassp::mat_mul(dassp::mat_mul(L, Ht), Lh);
+    const Mat Y_AO = dassp::mat_mul(dassp::mat_mul(LinvH, Yt), Linv);
+    const Mat G_AO = dassp::mat_mul(dassp::mat_mul(L, Gt), Lh);
+    const Mat Rt = dassp::response_metric_apply(Ht, Yt, Gt, 0.0, temperature);
+    const Mat Rexp = dassp::mat_mul(dassp::mat_mul(LinvH, Rt), Linv);
+    Mat Rgen;
+    const bool ok = dassp::response_metric_apply_generalized(H_AO, S, Y_AO, G_AO,
+                                                             Rgen, 0.0, temperature);
+    check(ok, "generalized response_metric returned true");
+    const double err = dassp::frob_diff(Rgen, Rexp);
+    check(err < 1e-9, "generalized response matches tilde-basis reference", err);
+    // Cached S-orthonormal basis path: diagonalize (H_AO,S) once and reuse X.
+    std::vector<double> evX;
+    Mat XH;
+    const bool ok2 = dassp::herm_eigh_generalized(H_AO, S, evX, XH);
+    check(ok2, "generalized eigensolve for S-basis metric succeeded");
+    const Mat Rbas = dassp::response_metric_apply_s_basis(XH, evX, S, Y_AO, G_AO,
+                                                          0.0, temperature);
+    const double err2 = dassp::frob_diff(Rbas, Rexp);
+    check(err2 < 1e-9, "S-basis cached metric matches tilde reference", err2);
+}
+
+void test_tangent_and_retraction()
+{
+    std::printf("13. Grassmann tangent projection and unitary retraction\n");
+    Mat G = dassp::zero_mat(3);
+    G[0][1] = cd(1.0, 0.0);
+    G[1][0] = cd(1.0, 0.0);
+    G[0][2] = cd(0.0, 0.0);
+    G[2][0] = cd(0.0, 0.0);
+    G[1][1] = cd(1.0, 0.0);
+    G[1][2] = cd(1.0, 0.0);
+    G[2][1] = cd(1.0, 0.0);
+    G[2][2] = cd(2.0, 0.0);
+    const Mat P = dassp::diag_real({0.0, 0.0, 1.0});
+    Mat Q = dassp::identity_mat(3);
+    for (int i = 0; i < 3; ++i)
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            Q[i][j] -= P[i][j];
+        }
+    }
+    const Mat Gperp = dassp::tangent_projector_gradient(G, P);
+    const double block_err = std::max(
+        dassp::frob_diff(dassp::mat_mul(dassp::mat_mul(P, Gperp), P),
+                         dassp::zero_mat(3)),
+        dassp::frob_diff(dassp::mat_mul(dassp::mat_mul(Q, Gperp), Q),
+                         dassp::zero_mat(3)));
+    check(block_err < 1e-10, "tangent gradient has zero occ-occ/virt-virt blocks",
+          block_err);
+    const Mat K = dassp::tangent_generator(G, P);
+    const Mat Kh = dassp::mat_conj_transpose(K);
+    double anti = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            anti = std::max(anti, std::abs(K[i][j] + Kh[i][j]));
+        }
+    }
+    check(anti < 1e-10, "tangent generator is anti-Hermitian", anti);
+
+    const double step = 0.1;
+    Mat Kstep = dassp::zero_mat(3);
+    for (int i = 0; i < 3; ++i)
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            Kstep[i][j] = step * K[i][j];
+        }
+    }
+    const Mat Pnew = dassp::retract_unitary(P, Kstep);
+    const Mat PnewH = dassp::mat_conj_transpose(Pnew);
+    check(dassp::frob_diff(Pnew, PnewH) < 1e-10, "retracted P is Hermitian",
+          dassp::frob_diff(Pnew, PnewH));
+    const Mat P2 = dassp::mat_mul(Pnew, Pnew);
+    check(dassp::frob_diff(P2, Pnew) < 1e-10, "retraction preserves idempotency",
+          dassp::frob_diff(P2, Pnew));
+    const double trP = std::real(dassp::herm_trace(dassp::identity_mat(3), Pnew));
+    check(std::abs(trP - 1.0) < 1e-10, "retraction preserves trace", trP);
+    const double E0 = dassp::herm_trace(G, P);
+    const double E1 = dassp::herm_trace(G, Pnew);
+    check(E1 < E0 - 1e-8, "retraction step lowers <G,P>", E1 - E0);
+}
+
+void test_trace_constraint_projection()
+{
+    std::printf("14. electron-number affine projection (W0 = I and W0 = S)\n");
+    // Orthonormal basis: W0 = I fixes Tr(Y), W1 fixes Y00.
+    Mat Y = dassp::diag_real({0.2, 0.3});
+    std::vector<Mat> W = {dassp::identity_mat(2), dassp::diag_real({1.0, 0.0})};
+    std::vector<double> b = {1.5, 0.4};
+    std::vector<std::vector<double>> M(2, std::vector<double>(2, 0.0));
+    for (int a = 0; a < 2; ++a)
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            M[a][c] = dassp::herm_trace(W[a], W[c]);
+        }
+    }
+    dassp::affine_project(Y, W, b, M, 0.0);
+    const double trY = std::real(dassp::herm_trace(W[0], Y));
+    check(std::abs(trY - 1.5) < 1e-10, "I constraint fixes Tr(Y)=1.5", trY);
+    check(std::abs(Y[0][0].real() - 0.4) < 1e-10, "W1 constraint fixes Y00=0.4",
+          Y[0][0].real());
+
+    // Non-orthogonal basis: W0 = S fixes Tr(S Y) = N_e.
+    Mat L = dassp::zero_mat(2);
+    L[0][0] = cd(1.7, 0.0);
+    L[1][0] = cd(0.4, 0.2);
+    L[1][1] = cd(1.2, 0.0);
+    const Mat S = dassp::mat_mul(L, dassp::mat_conj_transpose(L));
+    const Mat Y0 = dassp::diag_real({0.1, 0.7});
+    const double nelec = dassp::herm_trace(S, Y0);
+    Mat Yp = dassp::diag_real({0.3, 0.2});
+    const std::vector<Mat> Wg = {S};
+    const std::vector<double> bg = {nelec};
+    const std::vector<std::vector<double>> Mg = {{dassp::herm_trace(S, S)}};
+    dassp::affine_project(Yp, Wg, bg, Mg, 0.0);
+    const double nelec_after = dassp::herm_trace(S, Yp);
+    check(std::abs(nelec_after - nelec) < 1e-10,
+          "S constraint preserves Tr(S Y)", nelec_after - nelec);
+}
+
+void test_model_metric_hook()
+{
+    std::printf("15. model metric hook (identity vs chi0)\n");
+    const std::vector<std::vector<double>> H{{0.0, 1.0, 0.0},
+                                             {1.0, 0.0, 0.0},
+                                             {0.0, 0.0, 2.0}};
+    dassp::ModelProblem m(H, 0.3, /*p=*/1);
+    Mat Y = dassp::zero_mat(3);
+    Y[0][0] = cd(0.6, 0.0);
+    Y[1][1] = cd(0.4, 0.0);
+    Mat G = dassp::zero_mat(3);
+    G[0][1] = cd(1.0, 0.0);
+    G[1][0] = cd(1.0, 0.0);
+    G[2][2] = cd(0.2, 0.0);
+    // Default: identity metric.
+    Mat out_default;
+    m.precondition_gradient(Y, G, out_default);
+    check(dassp::frob_diff(out_default, G) < 1e-12,
+          "default precondition_gradient is identity",
+          dassp::frob_diff(out_default, G));
+    // Enabled: chi0 response in the H eigenbasis.
+    const double reg = 1e-8;
+    m.set_metric(true, reg);
+    Mat out_metric;
+    m.precondition_gradient(Y, G, out_metric);
+    Mat Hc = dassp::zero_mat(3);
+    Hc[0][1] = cd(1.0, 0.0);
+    Hc[1][0] = cd(1.0, 0.0);
+    Hc[2][2] = cd(2.0, 0.0);
+    const Mat ref = dassp::response_metric_apply(Hc, Y, G, reg);
+    check(dassp::frob_diff(out_metric, ref) < 1e-12,
+          "enabled precondition_gradient matches chi0",
+          dassp::frob_diff(out_metric, ref));
+
+    // Solver branch: no constraints + top eigenprojector warm start -> the
+    // metric path runs and converges immediately (trivial fixed point).
+    dassp::ModelProblem m2(H, 0.0, 1);
+    m2.set_constraints({}, {});
+    m2.set_metric(true, reg);
+    dassp::DasspSolver s(&m2);
+    dassp::DasspParams prm;
+    prm.max_iter = 5;
+    prm.use_metric = true;
+    const dassp::DasspDiagnostics d = s.run(prm);
+    check(d.converged && d.feas < 1e-10,
+          "solver use_metric branch runs and converges on trivial model",
+          static_cast<double>(d.iters));
+}
+
+void test_diagonal_occupation_response()
+{
+    std::printf("16. finite-temperature diagonal occupation response\n");
+    const Mat H = dassp::diag_real({0.0, 1.0, 2.0});
+    const Mat Y = dassp::diag_real({0.8, 0.5, 0.2});
+    Mat G = dassp::zero_mat(3);
+    G[0][0] = cd(1.0, 0.0);
+    G[1][1] = cd(2.0, 0.0);
+    G[2][2] = cd(0.0, 0.0);
+    const double T = 0.5;
+    const double f[3] = {0.8, 0.5, 0.2};
+    const double g[3] = {f[0] * (1.0 - f[0]) / T, f[1] * (1.0 - f[1]) / T,
+                         f[2] * (1.0 - f[2]) / T};
+    const double sum_g = g[0] + g[1] + g[2];
+    const double dmu = (g[0] * 1.0 + g[1] * 2.0 + g[2] * 0.0) / sum_g;
+    const Mat R = dassp::response_metric_apply(H, Y, G, 0.0, T);
+    double max_err = 0.0;
+    for (int i = 0; i < 3; ++i)
+    {
+        const double expected = g[i] * (std::real(G[i][i]) - dmu);
+        max_err = std::max(max_err, std::abs(R[i][i].real() - expected));
+    }
+    check(max_err < 1e-12, "diagonal response R_ii = g_i (G_ii - dmu)", max_err);
+    const double trR = std::real(dassp::herm_trace(dassp::identity_mat(3), R));
+    check(std::abs(trR) < 1e-12, "fixed-N diagonal response has Tr(R)=0", trR);
+    const double gr = dassp::herm_trace(G, R);
+    check(gr > 0.0, "diagonal response is a descent direction", gr);
+    // Branch check: zero temperature (metallic occupancy derivative disabled)
+    // must drop the diagonal response for a purely diagonal gradient.
+    const Mat R0 = dassp::response_metric_apply(H, Y, G, 0.0, 0.0);
+    check(dassp::frob_diff(R0, dassp::zero_mat(3)) < 1e-12,
+          "temperature <= 0 disables diagonal occupation response",
+          dassp::frob_diff(R0, dassp::zero_mat(3)));
+}
+
 } // namespace
 
 int main()
@@ -306,6 +624,13 @@ int main()
     test_convergence();
     test_generalized_eigh();
     test_occupied_projector_generalized();
+    test_response_metric();
+    test_response_metric_regularization();
+    test_response_metric_generalized();
+    test_tangent_and_retraction();
+    test_trace_constraint_projection();
+    test_model_metric_hook();
+    test_diagonal_occupation_response();
 
     std::printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASS" : "FAILED",
                 failures, failures == 1 ? "" : "s");

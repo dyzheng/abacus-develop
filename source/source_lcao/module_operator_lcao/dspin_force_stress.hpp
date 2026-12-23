@@ -22,6 +22,19 @@ void DeltaSpin<OperatorLCAO<TK, TR>>::cal_force_stress(const bool cal_force,
     auto& constrain = sc.get_constrain();
     this->cal_constraint_atom_list(constrain);
     auto& lambda = sc.get_sc_lambda();
+    // Effective constraint coefficient actually applied to the Hamiltonian:
+    // lambda + state-dependent penalty potential (kept in a separate channel).
+    const auto& penalty = sc.get_sc_penalty();
+    const bool has_penalty = (penalty.size() == lambda.size());
+    std::vector<ModuleBase::Vector3<double>> lambda_eff = lambda;
+    // Branch: add the penalty channel when it is populated.
+    if (has_penalty)
+    {
+        for (int iat = 0; iat < this->ucell->nat; ++iat)
+        {
+            lambda_eff[iat] = lambda_eff[iat] + penalty[iat];
+        }
+    }
 
     const Parallel_Orbitals* paraV = dmR->get_paraV();
     const int npol = this->ucell->get_npol();
@@ -169,7 +182,7 @@ void DeltaSpin<OperatorLCAO<TK, TR>>::cal_force_stress(const bool cal_force,
                                             nlm_iat0[ad1],
                                             nlm_iat0[ad2],
                                             tmp,
-                                            lambda[iat0],
+                                            lambda_eff[iat0],
                                             this->nspin,
                                             force_tmp1,
                                             force_tmp2);
@@ -183,7 +196,7 @@ void DeltaSpin<OperatorLCAO<TK, TR>>::cal_force_stress(const bool cal_force,
                                              nlm_iat0[ad1],
                                              nlm_iat0[ad2],
                                              tmp,
-                                             lambda[iat0],
+                                             lambda_eff[iat0],
                                              this->nspin,
                                              dis1,
                                              dis2,

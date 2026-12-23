@@ -299,6 +299,44 @@ public:
 		  bool rerun = true);
 
   /**
+   * @brief Fixed-H inner ALM lambda optimization (opt-in via ABA_ALM_INNER).
+   *
+   * @details Solves M(v) = target in the fixed-H inner lambda loop with an
+   * augmented Lagrangian that keeps the Lagrange multiplier mu (=lambda_)
+   * and the state-dependent penalty coefficient p = k (M - target)
+   * (=penalty_) separate. The DeltaSpin operator applies the total
+   * coefficient v = lambda_ + penalty_ through an absolute difference channel
+   * (v - v_save), so the penalty never pollutes the incremental lambda
+   * bookkeeping. The penalty gain k is derived from a controlled finite
+   * difference susceptibility measurement at fixed H: k = kappa / |chi_dir|.
+   * Only used when the environment variable ABA_ALM_INNER is set (LCAO only,
+   * direction_only off); default behavior is untouched.
+   *
+   * @param outer_step Current SCF outer iteration number
+   * @param rerun If true, use full PW solver for final charge update (unused LCAO)
+   */
+  void run_lambda_loop_alm(int outer_step,
+		  bool rerun = true);
+
+  /**
+   * @brief Fixed-H inner DASSP single-loop solver for LCAO DeltaSpin (opt-in via
+   * ABA_DASSP_LOOP=1).
+   *
+   * @details Runs real density-matrix ADMM iterations on dense per-k (H_k, S_k,
+   * Y_k) with spinor constraint operators W_a(k), exact global constraint
+   * projection (moments + electron number W0=S), cached chi0 response metric in
+   * the S-orthonormal eigenbasis, and damped/trust-region Y updates. At the end
+   * it extracts the physical multiplier lambda=muhat, applies it through the
+   * DeltaSpin operator and performs one KS solve so psi/eigenvalues/density stay
+   * consistent with the existing esolver outputs. Only supports serial, dense,
+   * non-collinear (nspin=4, npol=2), z-only constraints; unsupported cases fall
+   * back to the legacy path in run_dassp_loop().
+   *
+   * @param outer_step Current SCF outer iteration number
+   */
+  void run_dassp_lcao_inner(int outer_step);
+
+  /**
    * @brief DASSP SCF-level single-loop entry (skeleton, multi-session refactor).
    *
    * @details Placeholder for the density-matrix DASSP single loop that will
@@ -803,6 +841,12 @@ public:
     void set_constrain(const ModuleBase::Vector3<int>* constrain_in, int nat_in);
     /// get sc_lambda
     const std::vector<ModuleBase::Vector3<double>>& get_sc_lambda() const;
+    /// get state-dependent penalty potential coefficients (Ry/uB) per atom.
+    /// The DeltaSpin operator applies the total coefficient lambda_ + penalty_
+    /// through its absolute difference channel; default penalty is zero.
+    const std::vector<ModuleBase::Vector3<double>>& get_sc_penalty() const { return penalty_; }
+    /// set penalty potential coefficients directly (kept separate from lambda_)
+    void set_penalty(const std::vector<ModuleBase::Vector3<double>>& v) { penalty_ = v; }
     /// get Mi (current magnetic moments)
     const std::vector<ModuleBase::Vector3<double>>& get_Mi() const { return Mi_; }
     /// get target_mag
@@ -925,6 +969,15 @@ public:
     std::map<int, int> orbitalCounts;  ///< Number of orbitals per element type: {itype -> nw_itype}
     std::map<int, std::map<int, int>> lnchiCounts; ///< {itype -> {L -> nchi}}: angular momentum channels
     std::vector<ModuleBase::Vector3<double>> lambda_; ///< Lagrange multipliers (Ry/uB) per atom, 3 components
+    /// Cached dense-lambda susceptibility Jacobian from the previous outer SCF step.
+    std::vector<std::vector<double>> dassp_dense_J_cache_;
+    bool dassp_dense_J_valid_ = false;
+    /// Latest dense-lambda qres reported to the outer SCF diagnostics.
+    double last_dassp_qres_ = 0.0;
+    /// State-dependent penalty potential coefficients (Ry/uB), kept separate
+    /// from lambda_ so that the DeltaSpin operator can apply the absolute
+    /// total coefficient lambda_ + penalty_ without corrupting lambda_save.
+    std::vector<ModuleBase::Vector3<double>> penalty_;
     std::vector<ModuleBase::Vector3<double>> target_mag_; ///< Target magnetic moments (uB) per atom
     std::vector<ModuleBase::Vector3<double>> Mi_; ///< Current computed magnetic moments (uB) per atom
     std::vector<std::string> atomLabels_; ///< Human-readable labels: "Fe_0", "Fe_1", etc.
@@ -961,6 +1014,16 @@ public:
      bool mag_converged() const {return this->is_Mi_converged;}
      /// @brief Set the last observed SCF charge density error (drho)
      void set_drho(double drho_in) { this->last_drho_ = drho_in; }
+    /// Set the latest dense-lambda constraint residual from run_dassp_lcao_inner.
+    void set_last_dassp_qres(double qres_in) { this->last_dassp_qres_ = qres_in; }
+    /// Get the latest dense-lambda constraint residual for outer diagnostics.
+    double get_last_dassp_qres() const { return this->last_dassp_qres_; }
+    /// Get the cached dense-lambda constraint response Jacobian dQ/dlambda.
+    const std::vector<std::vector<double>>& get_dassp_dense_J_cache() const
+    {
+        return this->dassp_dense_J_cache_;
+    }
+    bool get_dassp_dense_J_valid() const { return this->dassp_dense_J_valid_; }
      /// @brief Get the last observed SCF charge density error
      double get_drho() const { return this->last_drho_; }
 

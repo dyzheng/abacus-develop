@@ -8774,3 +8774,628 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 最终结论：忠实密度单环不可行；ALM 固定 k=0.05 单环可行（能量 Δ≤1.3e-3 eV）；逐 SCF 自适应/内层罚项
   均不成立（结构性/实现性）；良态 on-site 约束用 BFGS 即可。
 - 本会话 DASSP 探索收尾。文件：`2026-12-08-dassp-algorithm-exploration-final.md`、本日志。
+
+## 2026-12-17 (S6.132): DASSP 单环迭代——剩余开发清单与公式推导（dassp 分支）
+
+- 切换到 `dassp`（跟踪 `zdy/dassp`，HEAD `75cd4341c`）；核心单测 `tools/dassp_solver_test.cpp`
+  复跑 **ALL PASS (0 failures)**（9 组，含广义本征/metric-S）。
+- 新增文档 `2026-12-17-dassp-single-loop-remaining-dev-and-derivation.md`：
+  - 剩余开发清单：路线 A（忠实密度单环 A1–A8：Fock→密度度量、约束集闭合含 `W_0=S/N_e`、
+    X 步 `A=Y+(1−δ)/βΛ`、H(Y) 重建并接管 Broyden 混合、λ=μhat 能量闭环、多 k/有限温度、
+    正定/小能隙防护、gauge 条件化）；路线 B（ALM 单环 B1–B5：算子级绝对罚项通道、
+    固定-H  χ 自适应 k、罚项能量记账、单位/阻尼解耦、与 BFGS 混合）。
+  - 关键公式推导：统一 `ℒ=E_KS+Σλ(M−t)` 符号约定（勘误旧最终文档并指出 `dspin_lcao` 注释
+    符号错误）；DASSP 不动点 `(I−P)ΛP=0`、`Ghat=0` 导出精确 `λ*=μhat*`；
+    独立粒子响应度量 `χ₀=(f_i−f_j)/(ε_j−ε_i)`、完整 `χ=(I+χ₀K)^{-1}χ₀` 及切空间/回缩实现；
+    `W_0=S` 电子数约束与 LCAO \tilde 空间变换；多 k 全局 `M_ab/c` 归约；
+    移动-H 的耦合 Jacobian/Schur 补 `S_μ=W_tr(I−A_H)^{-1}B_E`；
+    ALM 绝对罚项通道 `Δv_tot`、固定-H 收敛域 `0<αk|χ_F|<2`、自适应 k 与 `k` 单位
+    `Ry·μB^{-2}` 勘误。
+- 优先级：D2 算子级绝对罚项通道 → D3 固定-H 自适应 k → D4 度量矩阵模型单测 →
+  D5 LCAO 真实单环 adapter。
+- 代码：本轮无修改；文档新增/本日志更新。
+
+## 2026-12-17 (S6.133): DASSP D2/D3——算子级绝对罚项通道 + 固定-H 内层自适应 ALM
+
+- **D2 绝对罚项通道**：`SpinConstrain` 新增独立 `penalty_`（`get_sc_penalty/set_penalty`）；
+  `DeltaSpin::contributeHR` 改为按 `v_tot=lambda+penalty` 做绝对差量
+  `delta=v_tot−lambda_save` 并保存 `v_tot`；`cal_escon`/`dspin_force_stress.hpp` 改用
+  `(lambda+penalty)` 记账；`init_sc` 初始化为 0；外层 ALM 清空 penalty。
+- **D3 固定-H 自适应 ALM**：`dassp_loop.cpp` 新增 `run_lambda_loop_alm`（opt-in
+  `ABA_ALM_INNER=1`，默认 BFGS 不变）；用 `penalty_` 通道做受控有限差分测固定-H
+  磁化率矩阵 χ（mcon≤12 全矩阵，>12 标量回退），取 `K=κ(-χ_sym)^+`、κ=0.8，
+  Newton 加速子问题 `p=K r(lambda+p)`，吸收 `lambda_+=p` 并清空 `penalty_`；
+  加 5 步停滞守卫。`lambda_loop.cpp` 顶部按 env 分派（`#ifdef __LCAO`、非 direction_only）；
+  `template_helpers.cpp` 加 double stub。
+- **测试**：构建 `abacus_basic_para` EXIT=0；`spin_constrain_test` 16/16 PASS（含新
+  `PenaltyChannelSeparateFromLambda`）；`template_helpers` 1/1 PASS；`dassp_solver_test`
+  ALL PASS。e2e `27_LCAO_DS_S4_Z`：BFGS `ETOT=-6777.700978 eV`（32s，355 cal_mw），
+  ALM-inner `ETOT=-6777.701077 eV`（43s，1189 cal_mw，Δ≈9.9e-5 eV，总磁矩 4.18）；
+  99 次 SCF 外步中 97 次收敛到严格 `rms<1e-4`，2 次瞬态停滞被守卫中止。
+  外层 `alm_fe2_s4` `ETOT=-6777.704610 eV`，无回归。
+- **分析**：全磁化率矩阵增益修掉标量方向 χ 的模式失稳（早期外步残差 0.49–0.52
+  周期振荡）；D2 通道使罚项与 lambda_save 分离且收敛吸收后总势不变。代价是探针 +
+  子问题求解使 cal_mw 调用约 3.4×，需后续用解析 χ₀/准 Newton 降本。
+- **文档**：`2026-12-17-dassp-d2-absolute-penalty-and-inner-alm.md`。
+- **下一步**：D4 矩阵模型度量/切空间投影/电子数约束单测；D3 提升为 INPUT 并降探针
+  成本；D5 LCAO 真单环 adapter。
+
+## 2026-12-17 (S6.134): DASSP D4——χ₀ 响应度量/切空间回缩/电子数约束（矩阵模型）
+
+- `dassp_solver.h` 新增：`mat_mul`/`mat_conj_transpose`/`hermitian_symmetrize`；
+  `response_metric_apply(H,Y,G,eps_reg)` 实现
+  `R(G)_ij=(f_i−f_j)/(ε_j−ε_i)G_ij`（H 本征基、`f_i=Re Ỹ_ii`、对角零、退化对
+  带符号下限正则）；`response_metric_apply_generalized`（S=LL^H：算子变换
+  `L^{-1} A L^{-H}`、密度变换 `L^H Y L` / 回变换 `L^{-H}R L^{-1}`）；
+  `tangent_projector_gradient`、`tangent_generator`、`unitary_exp_antihermitian`、
+  `retract_unitary`（保幂等/迹/谱）；`DasspProblem::precondition_gradient` 默认
+  identity；`DasspParams::use_metric`（默认 off）与 solver Y 步可选 `step=R(Ghat)`。
+- `dassp_model_problem.h` 新增 `set_metric` + `precondition_gradient` 重写。
+- `tools/dassp_solver_test.cpp` 新增第 10–15 组（45 断言全 PASS，`-Wall -Wextra` 干净）：
+  χ₀ 公式/迹零/下降性/同占据块零、退化正则、S≠I 广义度量、切空间投影+酉回缩降能、
+  `W_0=I/S` 电子数投影、ModelProblem 钩子与 solver `use_metric` 最小通路。
+- 测试中抓到并修复 bug：退化对正则初版在对称化时被抵消为 0；改为仅 `i<j` 计算同一
+  系数并共轭填充。
+- 主程序 `abacus_basic_para` 增量构建 EXIT=0；默认 `use_metric=false` 既有轨迹不变。
+- 已知边界：χ₀ 仅含占据-虚旋转响应；金属/有限温度还需对角占据响应
+  `δf_i=−∂f_i/∂ε_i(δh_ii−δμ)` 与固定 N 投影（D4 延伸，D5 前处理）。
+- **文档**：`2026-12-17-dassp-d4-density-metric-matrix-tests.md`。
+- **下一步**：D4 补对角占据响应；D5 LCAO 真单环 adapter（S 度量/χ₀/回缩/W0=S 接入
+  `A=Y+(1−δ)/βΛ` X 步与 `H(Y)` 重建，27_Z np=1 对照）；D3 提升 INPUT 并降探针成本。
+
+## 2026-12-17 (S6.135): DASSP D4b——有限温度/金属对角占据响应
+
+- `response_metric_apply(..., eps_reg, temperature)` 新增 `temperature>0` 分支：
+  `g_i=f_i(1−f_i)/temperature`（H 本征基 `f_i=Re Ỹ_ii`）、
+  `δμ=Σ g_i G̃_ii / Σ g_i`、`R_ii=g_i(G̃_ii−δμ)`；保证 `Tr(R)=0`（固定 N）与
+  `<G,R>≥0`。`response_metric_apply_generalized` 透传 `temperature`；
+  `ModelProblem::set_metric` 增加 `temperature` 参数。
+- 单测：`tools/dassp_solver_test.cpp` 第 12 组改为 S≠I + 非整数占据 + `T=0.3`；
+  新增第 16 组（对角公式误差 0、`Tr(R)=1.1e-16`、`<G,R>=0.7916>0`、`T<=0` 关闭
+  对角项）。总计 **49 PASS / 0 FAIL**，`-Wall -Wextra` 干净。
+- 主程序 `abacus_basic_para` 增量构建 EXIT=0；默认 `use_metric=false` 轨迹不变。
+- 待与真实 smearing 对齐：ABACUS 不同 smearing 的 `-∂f/∂ε` 未必等于 `f(1−f)/T`，
+  D5 adapter 应注入实际展宽导数（或接口传 `diag_weights`）。
+- **文档**：`2026-12-17-dassp-d4b-diagonal-occupation-response.md`。
+- **下一步**：D5 LCAO 真单环 adapter（27_Z np=1 先通），D5 前置的显式展宽权重接口，
+  D3 提升 INPUT 并降探针成本。
+
+## 2026-12-17 (S6.136): DASSP D5a——真实 LCAO adapter 数据通路只读验证
+
+- `dassp_solver.h` 新增 `response_metric_apply_s_basis(X,ev,S,Y,G,eps_reg,T)`：在
+  已知 S-正交本征基 X（`H X=S X ε`）上直接算 χ₀（`G_eig=X^H G X`、
+  `f_i=[X^H S Y S X]_ii`、`R=X R_eig X^H`），避免每次度量重复对角化；单测与
+  `response_metric_apply_generalized` 对比一致（**51 PASS / 0 FAIL**，`-Wall -Wextra` 干净）。
+- `dassp_loop.cpp` 新增 `ABA_DASSP_ADAPTER=1` 只读块（`sc_lambda_strategy=dassp`、
+  noncolin nspin4、np2、串行稠密、z-only、outer_step==1）：读真实 `H_k,S_k,Y_k`，
+  折叠 `pre_hr` 构造 `W_a(k)=σ_z⊗P_a`，用 LAPACK `diag_hegvd` 校验 `H,S` 与 `A=Y,S`
+  广义本征，做多 k 全局 Gram/约束法向投影、缓存 χ₀ 度量、含 `W0=S` 电子数的全局
+  仿射投影。只读不改物理，之后仍回退 BFGS。
+- 真实 Fe₂ e2e（`27_LCAO_DS_S4_Z`，27s）：
+  `maxResH=3.2e-14 maxOrthH=2.7e-15 maxResA=1.8e-15 maxOrthA=4.2e-15`，
+  `Qres=0.199 gramRank=2 projRes=4.5e-14`，`descent=14359>0`，
+  `feasAfter=5.2e-13 traceErrAfter=1.2e-12`；`FINAL_ETOT=-6777.701113 eV`
+  （BFGS 基线 -6777.7010 eV，诊断无扰动）。
+- 诊断期间修复残差检查索引错误（`Σ_j SX[i][j]ev[j]` → `SX[i][a]ev[a]`）。
+- 关键发现：真实 Fe₂ `normR=491/dYnorm=488` 过大，原因是 DMK 已含 k 权重使
+  `f_i` 非 0/1 占据标度、金属小能隙 `1/Δε` 与 `f(1−f)/T` 展宽近似；D5b 需先统一
+  k 权重口径、加步长线搜索/信赖域与能隙正则/Kerker，再定型金属 X 步 `P=X w X†`。
+- **文档**：`2026-12-17-dassp-d5a-lcao-adapter-validation.md`。
+- **下一步（D5b）**：权重/步长口径 → 持久 per-k `(Y_k,Λ_k)` 单环与写回 →
+  `H(Y)` 重建/绕过 Broyden；失败回退 BFGS、默认回归。
+
+## 2026-12-17 (S6.137): DASSP D5b——真实 LCAO 内层单环原型（实现 + 调试中）
+
+- 实现 `SpinConstrain::run_dassp_lcao_inner`（opt-in `ABA_DASSP_LOOP=1`；串行稠密
+  nspin=4/npol=2、z-only）：
+  - 列主序 dense 辅助（BLAS `gemm_cm`、Cholesky、下三角求逆、标准/广义本征、固定
+    占据 χ₀ 度量）；
+  - **关键约定修正**：ABACUS DMK = 标准密度 `D_AO` 的转置（`psiMulPsi` 用
+    conj(ψ)*wg 与 ψ^T），故取 `D_AO=DMK^T`、约束 `W_D=W_AO^T`；DASSP X 步在
+    tilde 正交表示 `D̃=L^H D_AO L` 上做标准 Hermitian 本征
+    `Ã=D̃+(1−δ)/β Λ̃`，不能对 `A_AO=Y` 做广义 `A X=S X ε`；
+  - Y 步：全局约束投影（`W̃_a`+`I`）、χ₀ 固定参考占据度量、信赖域阻尼
+    `eta=min(1,trust*||D||/||R||)`、全局仿射投影（矩 + 电子数）；Λ̃ 对偶更新；
+  - 结束写回 `lambda_=μhat`，调用 `cal_mw_from_lambda(0)` + `update_psi_charge`；
+  - `ABA_DASSP_LOOP` 时 `iter_init` 跳过 `chgmixing_ks_lcao`（仅 env，默认不变）。
+- 真实 Fe₂ 单外步（`scf_nmax=2`，outer=1）：
+  - **首步 align≈2e-15**（修正后 X 步与初始密度精确一致；修正前 0.14–5.7）；
+  - 每步投影 `feas~1e-15`、电子数误差 `<1e-12`；
+  - **尚未收敛**：多种参数（β=20/2/1、τ=0.2/0.1/0、trust=0.05/0.01/0.0005、
+    eps_reg=1e-4/1e-2）下 align 先降后升、`normR` 增大（金属近简并/冻结占据
+    χ₀ 放大与 Λ/β 尺度不匹配）；最终 `λ=μhat` 的 KS 解 `Mi` 未命中 ±2。
+- 回归：默认路径（无 env）`FINAL_ETOT=-6777.701086 eV`（26s）无变化；
+  `tools/dassp_solver_test` 51 PASS / 0 FAIL；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5b-lcao-inner-loop.md`。
+- **下一步（D5c）**：统一金属占据/k 权重口径（`f_i` 归一化或 P 用 `wk*`秩 p 投影）、
+  补对角占据响应/近简并平滑 + Y 步增广 Lagrangian 线搜索；先在矩阵模型验证分数占据
+  行为，再在 Fe₂ outer=1 达成 `align→0`、`μhat→BFGS λ`、`Mi→±2`。
+
+## 2026-12-17 (S6.138): DASSP D5c——χ₀ 正定修复与内层不收敛根因诊断
+
+- 日志新增 `normG/dotGR/obj` 诊断、`ABA_DASSP_DEBUG` 输出 `occref(ev)`、
+  `ABA_DASSP_METRIC=chi0|identity` 对照开关。
+- **修复实现 bug**：H 本征基占据 `occref` 出现数值小负值（如 -1.1e-5）与能级反序
+  （高能 virt 5e-8 等），导致 χ₀ 系数部分为负、实测 `dotGR=<Ghat,R>` 变负
+  （it=3 -0.745、it=7 -137，非下降方向）→ `align/normR` 爆炸。对 `occref` 做
+  clamp `[0,1]`、清除 `<1e-12`、按能级非增单调化后，`dotGR` 恒正（0.011–0.064）、
+  `obj=ΣTr(H̃D̃)` 单调下降（-51.576→...），`align` 不再发散（trust=0.005 时
+  振荡 0.003–0.006；trust=0.001 时 100 步 0.0050→0.00178 缓慢下降）。
+- **根因诊断（未收敛）**：真实 Fe₂ `||G||≈163 Ry`，而 β=20、align~0.004 时
+  ADMM 罚项 `β(D−P)` 仅 O(0.1)，远弱于 H 切向分量；β=500 又造成 normR 10³
+  dual 过冲；`METRIC=identity` 下 obj 降到 -170（低于无约束基态，非物理）说明
+  Y 步缺少 `0≼D̃≼I` 物理域约束/能量线搜索；金属 smearing 下冻结权重 P 的可达性
+  亦待验证。
+- 默认路径/单测未受影响（本轮只改 `ABA_DASSP_LOOP` 路径）；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5c-occupation-metric-and-diagnostics.md`。
+- **下一步（D5d）**：以 `E_scale` 无量纲化梯度/β、Y 步增广 Lagrangian 回溯线搜索、
+  `0≼D≼I` 谱界投影/固定权重流形回缩；先在 `tools/` 矩阵模型复现分数占据/k 权重
+  再回 Fe₂ 目标 `align<1e-4, μhat≈BFGS λ, Mi≈±2`。
+
+## 2026-12-17 (S6.139): DASSP D5d——E_scale 缩放/度量约束投影/线搜索
+
+- `dassp_loop.cpp` 实现：
+  - `E_scale=max|ε̃|=35.5077`（Fe₂）缩放 `Hsk/ev_scaled`，β 无量纲，物理 λ 写回乘回；
+  - 初值先 `affine_project_Y(Yk)`（修复从不可行点做线搜索）；
+  - 预计算 `RWext`/`Kmetric=<W_a,R(W_b)>`（含 I），方向
+    `dir=R(G)−Σα R(W_a)`（`Kα=<W,RG>`），实测切向残差 ~1e-16、
+    `dotGR=<G,dir>>0`；
+  - 二次模型 η `dotGR/(β||dir||²)` + 增广 Lagrangian 回溯；
+  - debug 增加 `feasP/QP0`（P 的矩可行性）与线搜索 trial 输出。
+- 真实 Fe₂ 结果：`feas~1e-15`、`dotGR>0`、`obj` 平台；但 **align 停在 ~0.005**
+  （目标 1e-4），`feasP` 从 0.142 仅缓降到 0.135，物理 `μhat` 线性增长到
+  2–3 Ry/uB（BFGS 仅 ~0.024），Λ 持续被 `Y−P` 驱动而 P 矩几乎不动；β=1/3/5/20、
+  τ=0/0.2/0.5/1、300 步均同型不收敛。
+- **结论/阻塞点**：方向/尺度/线搜索已正确；核心问题是**冻结权重 P 流形的约束矩
+  可达性**及 Λ 反馈（Y 单步近似下 Λ 无界累积、μhat 被 Λ 污染）；需先做 P 流形
+  moment 可达性检验并核对 H_eff 约束项转置约定（`W_D=W_AO^T` vs DeltaSpin 施加）。
+- 默认路径/单测不受影响；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5d-scaling-metric-projection-linesearch.md`。
+- **下一步（D5e）**：P 矩可达性检验与占据权重更新方案、Λ 不污染 μ（固定 P 下
+  Y 子问题收敛/收敛帧更新 Λ）、BFGS λ 代入一致性校验、矩阵模型复现。
+
+## 2026-12-17 (S6.140): DASSP D5e——P 矩可达性检验与精确 Y 步
+
+- **可达性诊断**（`ABA_DASSP_DEBUG=1`）：固定权重流形上
+  `Tr(W_a P)` 解析范围 `[-19.3507, 19.3507]`，目标 `±2` 远在范围内 → 证伪“固定
+  权重 P 不可达”的假设；D5d 的 `feasP≈0.14` 只是对偶尚未旋转到位。
+- **精确 Y 步**（opt-in `ABA_DASSP_YSTEP=exact`）：固定-H 线性化目标 + 二次罚项
+  的 Y 块闭式解 `Y*=P−(H̃+(1−δ)Λ̃)/β` 再接精确全局仿射投影；Λ 更新不变。
+- 真实 Fe₂（`scf_nmax=2`，outer=1，β=5, τ=0.5）：
+  align 5.07e-3 → 3.89e-4（30 步）→ 1.99e-4（200 步），单调下降；
+  feas 始终 ~1e-15；μ0/μ1 从 0.125/−0.146 收敛趋势到 0.029/−0.044。
+  对比 D5d 的 χ₀ 单步+线搜索（align 停在 ~0.005、μ 线性增长到 2–3），
+  精确 Y 步证明固定-H ADMM 内层结构可行，此前阻塞在 Y 子问题未真正最小化。
+- 剩余问题：尾段较慢、需 >200 步达 1e-4；最终 `λ=e_scale*μhat` 做 KS 求解后
+  `Mi=[2.27,-1.79]` 仍偏目标且不对称 → 可能为 λ 施加的转置/符号约定
+  （D 空间 `W_D=W_AO^T` vs DeltaSpin `W_AO`）或 μhat 受 Λ/I 投影耦合；需直接写回
+  可行密度校核 Mi 并做 λ 代入一致性测试。
+- 默认路径/单测不受影响；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5e-reachability-and-exact-ystep.md`。
+- **下一步（D5f）**：λ/转置一致性（直接写 DMK 校验 Mi、比较 H+λW vs H+λW^T）、
+  ADMM 加速（over-relaxation/自适应 τβ、目标 20–30 步 align<1e-4）、谱界投影与
+  金属权重更新，最后完整 SCF 对照 BFGS。
+
+## 2026-12-17 (S6.141): DASSP D5f——直接密度写回校验与 λ/仿射乘子一致性
+
+- 保存 `Linvk`；新增 `ABA_DASSP_WRITE_DM=1`：把最终 `Dtilde` 反变换
+  `D_AO=Linv^H Dtilde Linv`、`DMK=D_AO^T` 写回并 `cal_DMR()`+`cal_mi_lcao(0)`。
+  实测 exact-Y β=5 τ=0.5 30 步：**直接写回 `Mi=[+2.0436,-2.0673]`**（目标 ±2，
+  残差 ~2–3%，含既有 DMK↔DMR ~0.6–2% 口径差）→ S 变换与约束算子约定自洽。
+- λ 符号测试（`ABA_DASSP_LAMBDA_SIGN`）：sign=+1 最终 KS `Mi=[1.927,-1.334]`，
+  sign=-1 `[2.615,-3.120]` → 正号正确。
+- `affine_project_Y` 输出 `mu_aff`；exact-Y 下 `muhat` 与 `muhat_aff=-β·mu_aff`
+  **逐位一致**（it0–19），证明 μhat 提取/无量纲自洽；μ 随 align 下降收敛
+  （it19 0.048→it50 0.037→it200 0.029），但两原子不对称（~1.5×）且尾段很慢。
+- 最终 KS λ 解与直接写回密度 Mi 差距大（[1.93,-1.33] vs [2.04,-2.07]）：部分来自
+  align~4e-4/μ 未收敛，仍需加速 exact-Y ADMM 到 align<1e-5 后再判断是否另有
+  `H+λW_AO` vs `H+λW_D=H+λW_AO^T` 转置差。
+- 默认路径/单测不受影响；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5f-direct-density-and-lambda-check.md`。
+- **下一步（D5g）**：exact-Y ADMM 加速（over-relaxation/自适应 τβ/Anderson，目标
+  20–30 步 align<1e-5）、最终 `H+λW` vs `H+λW^T` 对比、完整 SCF 对照 BFGS、
+
+## 2026-12-17 (S6.142): DASSP D5g——算子/λ 约定校验与 exact-Y 参数扫描
+
+- 新增 `ABA_DASSP_WCONV=1` 诊断：设置 `lambda[cat].z=1` 读取真实 `H(k)` 差分 `ΔH`，
+  与折叠 `W_AO=σ_z⊗P_a`/`W_AO^T` 比较：**`err_W_AO=7.69e-15`**、`err_W_AO^T=3.01`
+  → DeltaSpin 哈密顿约束项就是 `W_AO`（已确认，无转置）。
+- exact-Y 参数扫描（`scf_nmax=2`）：
+  β=1/5/20/50/100/200，τ=0.2/0.5/1/2；
+  β 越大 align 越低（β=20 200 步 8.2e-5，β=200 2.25e-5；β=20 1000 步 4.23e-5 缓降），
+  τ 在 0.2–1 对尾部影响很小；
+  直接写回 `Mi` 始终在 ±2 附近（误差 ~2–6%），最终 KS `Mi` 随 β 增大反而更差且不对称。
+- 结论：inner 在 `D=DMK^T` 约定下使用 `W_D=W_AO^T`，而码内 H 施加 `W_AO`；复数
+  矩阵下不等价，导致最终 `λ=μhat` 的 KS 解与直接写回密度不一致；μ 不对称可能同源。
+- 默认路径/单测不受影响；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5g-operator-convention-and-scan.md`。
+- **下一步（D5h）**：统一密度/约束约定（方案 A：inner 改用 `Y_DMK` 不转置 + 与
+  `W_AO` 配对；方案 B：保留 D 并用配对能量/H 转置校验），再加速 exact-Y
+  （Anderson/DIIS/over-relaxation）与谱界检查，最后完整 SCF 对照 BFGS。
+  谱界/金属占据检查。
+
+## 2026-12-17 (S6.143): DASSP D5h——约束转置配对定量检查与内层尾段分析
+
+- `ABA_DASSP_WCONV` 增加 k 空间配对统计（k=0）：
+  `Tr(WAO*Y)=0.578108`、`Tr(WAO^T*Y)=0.577656`（实部差 4.5e-4 ≈0.08%），
+  `err_W_AO=7.16e-15`、`err_W_AO^T=3.01`。
+  → ΔH 确为 WAO；但在 D=DMK^T 变量的约束梯度应为 WAO^T，矩阵差 3.01 会改变
+  本征态，解释最终 λ KS 解与 direct-write density 的差异（后者 Mi≈±2 正确）。
+- 复核 exact-Y 扫描：align 尾部 ~1/β（β=20 200步8.2e-5、β=200 2.25e-5；β=20
+  1000步4.2e-5），τ=0.2–1 弱影响；μ 收敛慢于 align（β=20 it200 0.037/-0.054、
+  it1000 0.0287/-0.0435，目标 BFGS ~0.024）且不对称 ~1.5×。
+- 结论：最终 λ 误差含“未收敛 μ”+“约束转置约定（WAO vs WAO^T）”两部分；
+  需在 DeltaSpin 侧加 opt-in 转置约束通道（或用 Y_DMK 变量 + H^T 梯度重写 inner）。
+- 默认路径/单测不受影响；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5h-transpose-pairing-and-tail.md`。
+- **下一步（D5i）**：实现 opt-in 转置约束通道并验证 λ KS 解与 direct-write Mi 一致；
+  Anderson/DIIS 加速 exact-Y 至 align<1e-5；最后完整 SCF 对照 BFGS。
+
+## 2026-12-17 (S6.144): DASSP D5i——k 权重归一化与约束配对（W_AO）修复
+
+- 内层按 `wk` 归一化：`D_ao/wk`、`H̃=wk·Linv H Linv^H`、`W̃=wk·Linv Wp Linv^H`、
+  `occw=wg/wk`；直接写回恢复 `DMK=wk·D^T`；`ABA_DASSP_PAIRING` 默认 `wao`。
+- 结果（exact-Y，`scf_nmax=2`，outer=1）：
+  - **direct-write Mi 精确命中目标**：pairing=wao 时 `Mi=[2.000000,-2.000000]`
+    （机器精度）；pairing=wd 时仍 2.048/-2.072；
+  - align 尾段加快：β=20 100步 5.2e-5、300步 2.7e-5；β=5 100步 9.96e-5；
+  - 但 μ 仍不对称/偏大（β=20 300步 0.0396/-0.0727，BFGS≈±0.024），最终 KS
+    `Mi=[2.105,-1.132]` 仍偏离目标。
+- 结论：约束/密度配对问题已解决（direct-write 精确）；剩余核心是加权谱 P 的
+  KKT/λ 提取（P=X·diag(wg/wk)·X† 非严格投影）与 Λ 慢收敛/污染。
+- 单测 51 PASS / 0 FAIL；主程序构建 EXIT=0；默认路径不变。
+- **文档**：`2026-12-17-dassp-d5i-kweight-normalization-and-pairing.md`。
+- **下一步（D5j）**：rank-p 无权投影或分数占据下的收敛帧 λ 求法（受控 M(λ)=t）、
+  Anderson/DIIS 加速 exact-Y、完整 SCF 对照 BFGS。
+
+## 2026-12-17 (S6.145): DASSP D5j——KKT 乘子最小二乘提取与收敛判据诊断
+
+- 新增 `ABA_DASSP_KKT_LAMBDA=1`：由最终加权密度的活跃支撑 P0（ev>occ_thr）构造
+  Q=I-P0，LS 解 `min_λ ||Q(H+ΣλW)P0||²`（正规方程 `G_ab=<QW_aP0,QW_bP0>`），
+  输出 λ_kkt 与残差 `res_kkt/res_mu`；修复初版 RW 未初始化导致的段错误。
+- 结果（exact-Y β=20 τ=0.5，`scf_nmax=2`）：
+  - direct-write Mi 始终精确 =±2；active 支撑 36/32/32/32；
+  - it60 align=9.96e-5 λ_kkt=0.0836/-0.1465 res=0.0829；
+    it200 align=3.33e-5 λ=0.0534/-0.0962 res=0.0379；
+    it500 align=2.32e-5 λ=0.0408/-0.0695 res=0.0235；
+  - λ 不对称且高于 BFGS ±0.024；最终 KS Mi 仍偏目标（it500 [2.079,-1.171]）。
+- **关键发现**：align 不是 KKT 收敛判据（加权 P 可让 X 步重现自身，align 早达 1e-4
+  而 res_kkt 仍 0.08）；此前“converged=yes”为假收敛。需把 `res_kkt`/λ 稳定性纳入
+  停止条件，并加速对偶/λ 或采用 KKT-Newton。
+- 单测/默认路径未受影响；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5j-kkt-multiplier-extraction.md`。
+- **下一步（D5k）**：改用 KKT 残差判据；Anderson/Newton 加速 λ 至 res<1e-4；
+  对比 rank-p 整数占据与分数占据对称性；最后完整 SCF 对照 BFGS。
+
+## 2026-12-17 (S6.146): DASSP D5k——KKT 判据与固定-H 稠密 λ Newton
+
+- 新增 `ABA_DASSP_DENSE_LAMBDA=1`：固定-H tilde 空间稠密对角化 `H+ΣλW`，冻结
+  占据权重分配给最低 p 个本征态，计算 Q(λ)，有限差分 Jacobian + 残差回溯 Newton
+  求 Q=b；支持 `ABA_DASSP_DENSE_WARM`。修复了早期 KKT-LS 段 RW 初始化段错误
+  （先算全部 RW 再组装 Gram）。
+- 结果（outer=1，ADMM 1 步，从 λ=0）：
+  qres 0.4938→0.1967→0.0878→0.0301（14 步停滞）；
+  λ 从 ADMM 的不对称 `[0.083,-0.146]` 恢复到近似对称 `[0.0404,-0.0422]`；
+  `Q0+Q1≈-0.048≠0`，`Q≈[1.982,-2.030]`；最终 KS Mi=[1.759,-2.004]。
+- 诊断：`align` 假收敛已确认（D5j：it500 align 2.3e-5 但 res_kkt 0.0235）；
+  稠密固定谱 Newton 的 qres 平台来自**冻结占据权重/固定谱**，金属分数占据需随
+  λ 自洽重排（BFGS 通过 smearing 达到目标）；direct-write 仍精确 =±2。
+- 默认路径/单测不受影响；主程序构建 EXIT=0。
+- **文档**：`2026-12-17-dassp-d5k-kkt-criterion-and-dense-lambda.md`。
+- **下一步（D5l）**：dense fixed-H 中加入自洽占据权重更新（H_eff 本征值 + 展宽/
+  全局 N_e）+ λ Newton，目标 qres<1e-4、Mi≈±2；或 ADMM 侧 Anderson/DIIS + KKT 判据；
+  然后完整 SCF 对照 BFGS。
+
+## 2026-12-17 (S6.147): DASSP D5l——自洽占据固定-H 稠密 λ 求解与完整 Fe₂ SCF
+
+- `ABA_DASSP_DENSE_LAMBDA` 升级：`eval_q(λ)` 对角化 `Hk+ΣλWk`（本征值 /wk 到物理
+  标度），用 `dspin_wgauss`（与 Occupy::wgauss 一致的 FD/cold/MP/gaussian）+
+  全局二分化学势使 `Σ_k wk Σ_i f=N_e`，构造自洽占据 `D(λ)`，再做残差阻尼
+  Newton（有限差分 Jacobian）。
+- 单外步（outer=1，ADMM 1 步）：Newton 4 步收敛，`qres=8.10e-5`，
+  `λ=[0.03499,-0.03999]`，最终 KS `Mi=[2.00000,-1.99992]`；direct-write 仍 ±2。
+- **完整 Fe₂ SCF（scf_nmax=100，sc_lambda_strategy=dassp）**：
+  - `FINAL_ETOT=-6777.701139 eV`（BFGS 基线 -6777.7010～-6777.7011），
+    最终 `Mi=[+1.999995,-2.000003]`，耗时 43s（BFGS 26–32s）；
+  - 各外步 `qres~5e-6`，最终 `λ=[0.02411,-0.02433] Ry/uB`（与 BFGS ~±0.024 一致）；
+  - legacy 与 DASSP 均打印 `!!SCF IS NOT CONVERGED!!`（drho~6e-4 既有怪癖）。
+- 分析：固定-H 约束求解必须用自洽展宽占据；冻结 occw 会造成 D5k 的 qres 平台。
+  当前最稳定路径为“DASSP tilde/约束/k权重框架 + 自洽占据稠密 λ Newton + KS 一致化”
+  （ADMM 1 步仅占位）；纯密度单环 ADMM 仍可后续研究。
+- 回归：`tools/dassp_solver_test` 51 PASS / 0 FAIL；构建 EXIT=0；默认路径不变。
+- **文档**：`2026-12-17-dassp-d5l-self-consistent-occ-dense-lambda.md`。
+- **下一步（D5m）**：DENSE_LAMBDA 路径去掉 ADMM 占位、直接以固定-H 约束对角化
+  作为内层；推广 nspin2/XY/XYZ/MPI；性能优化（低秩/解析 χ₀、复用折叠）；
+  INPUT 化/回退与 tests 用例回归。
+
+## 2026-12-17 (S6.148): DASSP D5m——去除 ADMM 占位 + Broyden 稠密 λ（完整 SCF）
+
+- `ABA_DASSP_DENSE_LAMBDA=1` 自动置 `max_inner=0`（跳过 ADMM 循环，仅保留
+  tilde 构建/Hk/Wk/nelec_phys）；稠密 λ Newton 首次有限差分 Jacobian，后续
+  rank-1 Broyden 更新并对称化。
+- 完整 Fe₂ SCF（`scf_nmax=100`，`sc_lambda_strategy=dassp`，仅
+  `ABA_DASSP_LOOP=1 ABA_DASSP_DENSE_LAMBDA=1`）：
+  - `FINAL_ETOT=-6777.700957 eV`（BFGS -6777.7010～-6777.7011，差 ~4e-5–1e-4 eV）；
+  - 最终 `Mi=[+2.000070,-1.999986]`，`λ=[0.02416,-0.02428] Ry/uB`，每外步
+    Broyden Newton 6 步 `qres~7e-5`，耗时 40s（BFGS 26–32s）；
+  - 仍与 legacy 一样打印 `!!SCF IS NOT CONVERGED!!`（drho~1e-3 既有现象）。
+- 回归：`tools/dassp_solver_test` 51 PASS / 0 FAIL；构建 EXIT=0；默认路径不变。
+- **文档**：`2026-12-17-dassp-d5m-dense-only-broyden-full-scf.md`。
+- **下一步（D5n）**：推广 x/y/z 约束构造（28_XY/26_XYZ）、nspin=2（24_S2）、缓存
+  W_k/Linv 与性能优化、INPUT 化/回退及 tests/17_DS_DFTU 回归。
+
+## 2026-12-17 (S6.149): DASSP D5n——x/y/z 全约束推广 + 默认 dense-λ 完整 SCF 回归
+
+- WCONV 扩展 x/y/z：修正 `σ_y` 为 `(0,1)=+i,(1,0)=-i`（匹配 DeltaSpin `ΔH`）；
+  x/y/z 三分量 `err_W_AO` 均 ~`2e-15`。
+- 内层约束展平为 `(iat,ic)` 列表，支持任意 x/y/z 组合；按 `σ_α⊗P_a` 构造 `W_ao`，
+  每 k 每原子折叠 `pre_hr` 缓存复用。
+- 默认化：`run_dassp_loop` 对 nspin4/npol2 自动进入 `run_dassp_lcao_inner`；
+  `ABA_DASSP_DENSE_LAMBDA` 默认 true（=0 回退 ADMM）；`iter_init` 对
+  `dassp+nspin==4` 默认跳过 Broyden 混合。
+- **完整 SCF（仅 INPUT `sc_lambda_strategy dassp`，无 env）**：
+  - 27_Z：ETOT -6777.701052 eV（ref -6777.700905，差 1.5e-4），Mi z=±2.0000，qres 3.1e-5；
+  - 28_XY：ETOT -6777.700923 eV（ref -6777.701050，差 1.3e-4），x=±2.0000, y≈0，qres 6.6e-5；
+  - 26_XYZ：ETOT -6777.701393 eV（ref -6777.701353，差 4e-5），
+    各分量=±1.15501，qres 2.1e-5；
+  - 24_S2：nspin=2 走显式 BFGS 回退，ETOT -6773.088075 与本机 BFGS 基线一致。
+- 单测 51 PASS / 0 FAIL；构建 EXIT=0；默认 bfgs 路径不变。
+- **文档**：`2026-12-17-dassp-d5n-general-constraints-default-dense-full-scf.md`。
+- **下一步（D5o）**：nspin=2 dense 支持（DMK 分块/pre_hr double）、正式文档/测试用例、
+  缓存/性能优化与收尾。
+
+## 2026-12-18 (S6.150): DASSP 完整闭环 vs DeltaSpin 双循环（BFGS）收敛效率评测
+
+- 统一算例 `27_LCAO_DS_S4_Z`（Bcc-Fe₂ z 约束 M=±2，OMP=4，串行顺序运行）：
+  - BFGS 双循环：wall **27.14s**，ETOT **-6777.701035 eV**，Mi ±2.0000；
+    内层 219 步/99 外步（均 2.21、max9，全部收敛），339 次 `cal_mw_from_lambda`
+    （3.42/外步），HSolver solve 340 次 → ELPA 1360 次；末步 RMS 1.13e-6；
+  - DASSP dense-λ：wall **39.89s**（1.47× 慢），ETOT **-6777.701049 eV**
+    （Δ=1.45e-5 eV），Mi ±2.0000，λ `[0.024128,-0.024314]` 与 BFGS 一致；
+    每外步 Newton 均 6.98 步（max8），99/99 外步 `qres<1e-4`（中位 3.05e-5）；
+    仅 100 次 HSolver solve（ELPA 400 次），但稠密 `diag_hegvd` 6744 次
+    （12.15s）。
+- SCF 能量轨迹基本重合（1e-2/1e-3/1e-4 eV 均在 5/6/9 外步；1e-5 eV BFGS 11 vs
+  DASSP 13）；两者均 100 外步并打印 legacy `!!SCF IS NOT CONVERGED!!`。
+- 结论：DASSP 结构上把嵌套 BFGS 内层替换为一次固定-H 稠密 λ Newton+最终 KS，
+  完整 KS/ELPA 求解降至 0.29×，约束精度等价；但当前原型稠密对角化调用 5×
+  （6744 vs 1360）使总耗时仍为 BFGS 的 1.47×。需缓存/解析 χ₀/减少 Newton 试探
+  才能在良态 on-site 体系反超；病态/多约束场景潜力待 28/26 评测。
+- **文档**：`2026-12-18-dassp-vs-deltaspin-bfgs-efficiency.md`。
+
+## 2026-12-18 (S6.151): DASSP 加速（warm start + Jacobian cache）与病态约束测试
+
+- 加速：
+  - 去重 Newton `eval_q` 后 27_Z wall 33.23s、`diag_hegvd` 3980；
+  - 加 λ 跨外步 warm start（上一外步 `lambda_`）后 28.46s、1924 次；
+  - 加稠密 Jacobian 跨外步缓存后 **27.59s**（BFGS 27.14s），
+    `updateHk` 796、`elpa_solve` 400、`diag_hegvd` 1328、`cal_mw` 99；
+    ETOT -6777.700915 eV，λ `[0.02413,-0.02429]`，99/99 外步 `qres<1e-4`
+    （max 9.93e-5，median 4.46e-6）。
+- 回归：28_XY 28.47s / ETOT -6777.701807 / qres 3.14e-5（99/99<1e-4）；
+  26_XYZ 35.12s / ETOT -6777.701375 / qres 1.81e-5（99/99<1e-4）。
+- 病态约束对比（`/tmp/dassp_patho`，DASSP vs BFGS）：
+  - 重叠投影（Fe 第 2 原子 0.05,0.05,0.05）：DASSP 43.1s、ETOT -6455.377020、
+    λ±1.36、qres 4.4e-5；BFGS 45.3s、ETOT -6455.378827；
+  - 小 gap `smearing_sigma=1e-4`：DASSP 58.4s、ETOT -6777.657914、Mi_z=±2.0000、
+    qres 1.2e-5；BFGS 151.0s、ETOT -6777.682938、6207 次 `cal_mw`；
+  - 极端目标 ±2.9：DASSP 15.7s、Mi=±2.9000、qres 5.7e-5；BFGS 39.9s。
+    各算例 `scf_nmax=80` 均未密度收敛（legacy），但约束均收敛/保持。
+- 结论：加速后 DASSP 与 BFGS 墙钟持平且稠密对角化更少；病态场景 DASSP
+  约束可行性/残差更稳，BFGS 慢且大约束下 moment drift/成本更高。该优势属于
+  约束 DFT 数值稳定性，不解决物理多解/初值分支选择。
+- **文档**：`2026-12-18-dassp-acceleration-warm-jacobian-pathological-stability.md`。
+- **下一步（D5o）**：解析 χ₀、缓存 Linv/Wk、显式病态 Gram 诊断、全回归收尾。
+
+## 2026-12-18 (S6.152): DASSP dense-λ vs 原两层 BFGS 对比测试
+
+- 标准体系（OMP=4 串行）：
+  - 27_Z：BFGS 26.73s / DASSP **26.39s**；ELPA 1424→400、`cal_mw` 355→99、
+    dense diag 1280；ETOT -6777.700980 vs -6777.701196；
+  - 28_XY：28.04 vs 28.06s；ELPA 1656→400、`cal_mw` 413→99、dense diag 1528；
+  - 26_XYZ：28.34 vs 29.49s；ELPA 1784→400、`cal_mw` 445→99、dense diag 1440；
+  - DASSP 99/99 外步 `qres<1e-4`（max ~1e-4）；标准输入 `scf_nmax=100` 均未密度收敛。
+- OMP=1 正确性对照：27_Z ETOT 差 3.4e-4 eV、28_XY 1.0e-4 eV、26_XYZ 2.5e-6 eV；
+  约束矩与目标一致；DASSP 墙钟约慢 3–5%（ELPA 仍 400 vs 1328–1736）。
+  28_XY OMP=4 末态 ETOT 受线程非确定性与未收敛密度路径影响，已记录。
+- 病态体系（OMP=4，scf_nmax=80）：
+  - overlap：BFGS 23.52s vs DASSP 21.26s，ETOT 差 2.9e-4 eV，约束 `±2.0000`；
+  - smear 1e-4：84.93 vs 49.25s（1.72×），ELPA 14992→320，`cal_mw` 3747→79；
+    DASSP 早期 outer qres 瞬态最大 0.517（Newton/线搜索未收敛），末步恢复 8.4e-6；
+    两者外层均未收敛，ETOT 差 6.4e-3 eV，DASSP 保持 Mi 精确；
+  - infeasible ±2.9：19.90 vs 6.87s（2.90×），DASSP 23 外步密度收敛，BFGS 跑满 80 步；
+    ETOT 差 1.5e-5 eV。
+- 结论：良态体系 DASSP 效率持平且约束精确；病态体系更快/投影更稳，但 smear 暴露
+  dense Newton 早期全局化不足；外层未收敛/多解/线程非确定性需与约束稳定性分开报告。
+- **文档**：`2026-12-18-dassp-vs-bfgs-comparative-testing.md`。
+- **下一步（D5o）**：解析 χ₀/trust-region 修 small-gap Newton，OMP=1 黄金回归 +
+  OMP=4 效率基准分离，缓存 Linv/Wk 继续降 DASSP 外层开销。
+
+## 2026-12-18 (S6.153): 27_Z 放宽到 scf_nmax=300 检验 DASSP 收敛保证
+
+- DASSP 300 步：79.78s，末 drho 5.33e-3，最后 20 步 3.56e-3–8.56e-3，仍 `SCF IS NOT CONVERGED`；
+- BFGS 300 步：85.29s，末 drho 6.97e-3，最后 20 步 5.04e-3–1.10e-2，仍 `SCF IS NOT CONVERGED`；
+- 结论：两者进入密度残差平台/极限环，放宽步数不能保证外层 SCF 收敛。DASSP 的 dense-λ
+  只保证固定 H 的约束子问题（且小 gap 时 Newton 仍可能失稳），外层非线性密度迭代仍需
+  合适的混合/收敛策略，不能承诺必然收敛。
+
+## 2026-12-18 (S6.154): DASSP 外层密度混合/收敛问题说明文档
+
+- 新增 `docs/superpowers/specs/2026-12-18-dassp-outer-mixing-convergence-problem.md`：
+  汇总 DASSP dense-λ 与 legacy Broyden/Pulay+BFGS 的外层 SCF 问题、当前实现数据流、
+  标准/300 步/病态现象、约束流形/切空间数学表述、旧混合器不能直接套用的原因、
+  projected mixing/KKT 拟牛顿候选路线、收敛判据与实验协议、代码挂接点及待调研问题清单。
+- 结论定位：内层约束收敛（qres）≠外层密度 SCF 收敛；DASSP 需要 constraint-aware 外层混合
+  （切空间投影 Anderson/DIIS/Pulay/Broyden 或耦合 ρ/λ 拟牛顿），不能直接复用未投影的
+  Broyden/Kerker，也不能靠增大 scf_nmax 保证收敛。
+
+## 2026-12-18 (S6.155): 基于综述与代码的 DASSP 外层收敛候选算法列表
+
+- 依据 `约束DFT外层SCF收敛算法综述.md` 与本仓库 DASSP/Charge_Mixing 代码基础，
+  新增 `docs/superpowers/specs/2026-12-18-dassp-outer-mixing-algorithm-candidates.md`。
+- 候选：A0 联合诊断/安全基线、A1 约束感知 Periodic Pulay/阻尼、A2 投影 Broyden/Pulay
+  外层、A3 自适应阻尼线搜索、A4 稳定化 Projected Anderson/Pulay、A5 分通道 Kerker/
+  磁性切向预条件、A6 内层低秩 χ₀/外层 Schur 预条件、A7 Gonze 残差分解单环化、
+  A8 耦合 (ρ,λ) KKT 拟牛顿、A9 回退与多解/不可达管理；含代码挂接点、风险、
+  实验顺序（A0→A1/A3→A2/A4→A5/A6→A7/A8）。
+
+## 2026-12-18 (S6.156): DASSP A0 联合诊断 + A1 外层混合原型实现
+
+- 代码事实核实：默认 DASSP 实际仍走 `Charge_Mixing::mix_rho`（Broyden/Pulay，
+  四分量）；`chgmixing_ks_lcao` skip 只影响初始化/restart。已更正问题说明/候选文档。
+- 实现 A0：`SpinConstrain` 保存 latest dense qres，esolver 输出 `[dassp-outer]`
+  联合诊断；默认物理路径不变。
+- 实现 A1：`chgmixing.cpp` 新增 env-gated DASSP 外层混合
+  `ABA_DASSP_OUTER_MIX=off|damped|pulay|periodic_pulay` +
+  alpha/alpha_mag/mag_mix/ndim/period 参数；默认未设时走原 `mix_rho`。
+- 27_Z 关键结果：默认 drho ~3e-4；off 发散到 ETOT -2979；damped 无预条件发散；
+  **Pulay alpha=0.2 ndim=16 61 外步收敛**（drho 6.66e-7<1e-6、qres<1e-4、
+  ETOT -6777.701053、wall 17.1s OMP4；OMP1 60 步 31.5s）。
+- 28_XY/26_XYZ：Pulay alpha=0.2/0.1 等把 drho 从 3.97e-3/2.65e-4 降至
+  9.1e-6–4.0e-5，仍高于 1e-6（200 步仍平台）；qres 全部 100/100 达标。
+- **文档**：`2026-12-18-dassp-a0-a1-outer-mixing-implementation.md`；并在问题/
+  候选文档追加代码事实更正。
+- **下一步（A1b/A3）**：自定义 Pulay 加电荷 Kerker/预条件与能量/残差 safeguard，
+  处理 28/26 平台；随后 A2 投影/DMR 混合与 A5 磁性切向预条件。
+
+## 2026-12-18 (S6.157): DASSP 外层算法 A2–A9 尝试与测试
+
+- A3/A5：自定义 Pulay 增加电荷 Kerker 预条件、safeguard/restart/正则化；
+  27/28/26 OMP=4 测试；27_Z OMP=1（Kerker=0、safeguard=0）60 步收敛，
+  wall31.08s，ETOT -6777.701053，drho 7.81e-7，qres max 9.65e-5；28/26
+  仍平台 ~1e-5–7e-5（未达 scf_thr=1e-6）；Kerker/safeguard 路径强依赖体系/线程。
+- A2：charge-only（MAG_MIX=0）27_Z ETOT -6777.860729、drho5.0e-3，负结果；
+  需要 DMR/约束投影数据流。
+- A6：lowrank（ndim4, REG=1e-6）三算例 drho last 7e-5–8e-5，不如完整 Pulay；
+  真正 χ₀/Schur 预条件需暴露 R_xλ，未实现。
+- A7：split_pulay 分块残差原型三算例 drho 退化至 2e-3–4e-3，负结果。
+- A9：forced fallback iter=40 在 28_Z 成功切回 legacy mix_rho；联合
+  drho∧qres 收敛门控加入（density_ok=1 constraint_ok=0 时 hold SCF）。
+- A8：完成可行性分析（需耦合 R_xλ/Schur，当前数据流不足），仅实现联合门控，
+  未冒充完整 KKT 验证。
+- **文档**：`2026-12-18-dassp-outer-algorithms-a2-a9-attempts.md`。
+
+## 2026-12-18 (S6.158): DASSP 开发/测试 Review 与下一阶段计划
+
+- Review 结论：dense-λ 内层正确性/加速有效；A1/A3/A5 自定义 Pulay 使 27_Z
+  OMP1 联合收敛（60 步，drho 7.81e-7），28/26 降至 ~1e-5 平台；A2/A6/A7
+  负结果；A8 仅联合门控/可行性分析；A9 forced fallback 可用但自动平台检测未验证。
+- 指出文档事实错误：综述仍写 DASSP 跳过电荷混合器；实际默认仍走 mix_rho，
+  skip 仅 init/restart/DMR 分配，需修订。
+- 新增计划：`docs/superpowers/plans/2026-12-18-dassp-outer-convergence-next-phase.md`，
+  Phase 0 checkpoint/文档/测试底座 → Phase 1 28/26 平台根因诊断 →
+  Phase 2 约束感知混合 A2 → Phase 3 A5/A6/A8 响应预条件/KKT →
+  Phase 4 A7/A9 鲁棒性与工程化。
+
+## 2026-12-18 (S6.159): DASSP 外层磁密度诊断 + dense constrained DM 写回
+
+- 新增 `ABA_DASSP_DIAG_MAG` 诊断：28_XY 默认混合 in/out 积分磁矩漂移末步
+  2.46e-2；自定义 Pulay a0.2 n16 Kerker1 降至 3.12e-4（中位 2.06e-4），
+  支持磁密度被外层混合扰动假设，但未消除 drho 平台。
+- 新增 `ABA_DASSP_WRITE_DENSE_DM=1` 实验路径：将 dense-λ 可行 tilde 密度写回
+  DMK/DMR；27/28/26 drho min 2.31e-6/9.81e-6/2.76e-6，28_XY x 矩精确到
+  `2.00000/-1.99997`；但均未到 `1e-6`，且仍执行冗余最终 KS 求解，成本未降。
+- **文档**：`2026-12-18-dassp-outer-diagnostics-and-dense-dm-test.md`。
+
+## 2026-12-18 (S6.160): DASSP 外层控制组与 A2/磁密度补充测试
+
+- 28_XY 无约束对照（sc_mag_switch=0，100 步）：broyden drho min 6.99e-5 /
+  last 1.66e-4，pulay min 6.26e-5 / last 1.27e-4，均未收敛；说明 28/26 的
+  1e-6 平台部分来自 legacy 输入/SCF 收敛性，不能仅归因 DASSP。
+- 28_XY smearing=0.03 + DASSP Pulay：drho min 6.61e-6 / last 9.31e-6，
+  仍未到 1e-6；后续需定义可控收敛组或放宽判据/调参。
+- A2 charge-only + dense DM 写回（mag_mix=0 + write_dense_dm=1）：
+  27_Z drho last1.53e-2/ETOT -6777.903982；28_XY last5.85e-3/
+  ETOT -6777.857025；负结果，需真正 DMR/切空间混合。
+- **文档**：追加到 `2026-12-18-dassp-outer-diagnostics-and-dense-dm-test.md`。
+
+## 2026-12-18 (S6.161): DASSP DMK-space 外层混合首版原型（负结果）
+
+- 新增 env-gated `ABA_DASSP_OUTER_DMK=1`（alpha 参数）在 LCAO
+  `iter_finish` 中混 DMK、`cal_DMR`、`dm2rho`/rhog 同步，并跳过 rho 混合。
+- 27_Z 测试：alpha0.2 wall43.9s/ETOT -6775.763/drho min4.81e-2/last1.45e-1；
+  alpha0.4 wall47.2s/ETOT -6778.970/drho last4.38e-1/qres max0.256；均发散。
+- 原因判断：仅 damped 而无 Kerker/历史的 DMK 混合与 damped rho 同型失稳；
+  下一步需 DMK Pulay/Anderson + Kerker/切向预条件，或评估 DMK 与 rho 混合的
+  线性等价性并集中做约束投影。
+- **文档**：追加到 `2026-12-18-dassp-outer-diagnostics-and-dense-dm-test.md`。
+
+## 2026-12-18 (S6.162): DASSP 外层算法探索与测试总览文档
+
+- 新增 `docs/superpowers/specs/2026-12-18-dassp-outer-convergence-exploration-review.md`：
+  汇总 dense-λ 内层/加速、BFGS 对比、成本与迭代分解、A0–A9 算法尝试与结果表、
+  关键代码改动/环境变量、测试环境与数据位置、当前结论/限制及下一阶段计划索引。
+- 覆盖 S6.150–S6.161 的全部主要正负结果（27_Z OMP1 联合收敛、28/26 平台、
+  控制实验、dense DM/DMK 负结果、Kerker/safeguard、lowrank/split/fallback、
+  A6/A8 未闭合项）。
+
+## 2026-12-18 (S6.163): 总览文档扩展（直接内嵌测试细节）
+
+- 扩展 `2026-12-18-dassp-outer-convergence-exploration-review.md`：新增附录 A，
+  直接内嵌 Fe₂ 输入/结构/KPT/公共参数、完整标准成本分解表、27/28/26 drho
+  抽样轨迹与 qres 分位数、病态算例修改与原始结果、dense-λ/自定义 Pulay/
+  Kerker/safeguard/DMK 伪代码与日志标记、全部复现环境命令、未解决问题与风险。
+
+## 2026-12-18 (S6.164): 总览文档补充深入算法与对比分析
+
+- 在 `2026-12-18-dassp-outer-convergence-exploration-review.md` 追加附录 B：
+  分析前提（固定预算 vs 到收敛、OMP 非确定性、qres/drho 独立性）、标准/病态
+  跨算法成本与迭代对比、A0–A9 逐算法机制/证据/失败原因、约束感知与 DMK/A6/
+  A7/A8 分析、算法效果分级和下一阶段决策。
+
+## 2026-12-18 (S6.165): 基于方向分析重排 M0–M3 开发计划
+
+- 依据 `DASSP外层收敛下一步算法方向分析.md` 新增
+  `docs/superpowers/plans/2026-12-18-dassp-outer-m0-m3-revised-plan.md`，
+  将路线重排为：
+  - M0 诊断/验收可信化（E1 残差分量分解+双约束指标、E3 OMP 非确定性隔离、
+    E4 27_Z 变分探针、测试脚本/单元测试、checkpoint）；
+  - M1 控制组+内层全局化（E2 可达收敛矩阵、Levenberg/解析 χ₀、三信号平台
+    检测与自动 fallback）；
+  - M2 约束感知/鲁棒外层（按 E1 分支：DMK Pulay+投影或自适应线搜索+磁预条件，
+    并行 Periodic Pulay 正规重试）；
+  - M3 R_xλ 最小映射/LRDMA 预条件/Gonze LCAO 残差分解，完整 KKT 待数据流打通。
+- 明确本周立即执行清单和每阶段验收/判据；旧计划保留为历史记录。
+
+## 2026-12-18 (S6.166): M0–M2 执行与 M3 接口暴露
+
+- M0：E1 `[dassp-resid]` 显示 drho≈dmr_rho（27 默认 4.57e-4 vs4.74e-4；
+  28 Pulay 1.55e-5 vs1.56e-5），支持混合变量/DMR-rho 不一致为主因之一；
+  E3 OMP=4 即使 OpenBLAS=1 仍非确定，OMP=1 完全可复现；E4 重启能量差
+  2.8e-5 eV 但 restart 轨迹未收敛；新增 `tools/dassp_outer_diag.py`；standalone
+  dassp_solver_test ALL PASS。
+- M1：可达控制组 28_XY scf_thr=1e-4：BFGS 18 步/6.47s/ETOT -6777.701052；
+  DASSP Pulay 20 步/6.28s/ETOT -6777.701036；DASSP thresh5e-5 34步收敛。
+  内层 LM：smear qres 失败 21→5、qmax0.517→0.145、wall42.5s；27 最佳
+  OMP1 仍60步收敛31.15s。A9 三信号自动 fallback：28 iter38 触发，27 无误杀。
+- M2：分支A DMK Pulay（27/28 drho last4.02e-5/3.58e-5，constraint99/99，
+  稳定但未收敛）；正规 Periodic Pulay（27 last1.52e-5，28仍差）。
+- M3：暴露 dense J cache getter 与 `[dassp-outer] j_fro`；R_xλ/Schur 与
+  Gonze/KKT 完整实现待下一轮。
+- **文档**：`2026-12-18-dassp-m0-m2-execution.md`。
+
+## 2026-12-18 (S6.167): M2 分支 A 约束输出 + 26 控制组验证
+
+- DMK Pulay + `WRITE_DENSE_DM`：27_Z OMP4 83 步联合收敛，drho 9.58e-7，
+  ETOT -6777.701031，qres max9.83e-5；28_XY 仍平台（min1.69e-5/last7.32e-5）。
+- 26_XYZ scf_thr=1e-4 控制组：BFGS 17步/6.60s/ETOT -6777.701347；
+  DASSP Pulay 17步/5.55s/ETOT -6777.701367，差2.0e-5 eV，双方联合收敛。
+- 文档追加到 `2026-12-18-dassp-m0-m2-execution.md`。
+
+## 2026-12-18 (S6.168): 磁通道 Kerker 消融 + unified pulay_proj
+
+- 28/26 加 `mixing_gg0_mag=1` / `mixing_beta_mag=0.4` 均无突破：28 min/last
+  约 `1.6e-5–4.8e-5`，26 约 `1.1e-5–2.2e-5`，未优于无 mag-Kerker。
+- 新增 `ABA_DASSP_OUTER_DMK=pulay_proj`（DMK Pulay 自动配合 dense constrained
+  DM 写回）；27 OMP4 100步 drho last6.41e-6（此前同组合一次83步收敛9.58e-7，
+  OMP4 路径非确定）；27 OMP1 100步 last7.88e-6；28 OMP4 last2.82e-5。
+- 摘要追加到 `2026-12-18-dassp-m0-m2-execution.md`。
+
+## 2026-12-18 (S6.169): 数学家视角 DASSP 算法 Review 与专项实验清单
+
+- 新增 `docs/superpowers/specs/2026-12-18-dassp-algorithm-mathematical-review.md`：
+  从变量空间/约束流形、固定-H 对偶与 J 谱、外层 DG/收缩性、KKT/变分/可实现性、
+  约束资格/多解/离散化噪声等方面 review 当前算法；列出 P0–P3 专项数值实验
+  （三路径约束审计、dmr_rho 伪影、公平对照、幂等性、Q(λ) 曲线、DG 谱、
+  流形投影、inexactness、噪声地板、分支/多解、预条件/Schur/Gonze 等）和最小
+  数学审计清单。

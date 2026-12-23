@@ -70,6 +70,11 @@ class Charge_Mixing
      */
     void mix_rho(Charge* chr);
 
+    /// Apply the configured Kerker real-space preconditioner to one density
+    /// residual array (layout: spin-major, nrxx per spin). Used by the
+    /// experimental DASSP outer mixer without changing legacy mixing.
+    void precondition_rho_real(double* drhor) { Kerker_screen_real(drhor); }
+
     /**
      * @brief density matrix mixing, only for LCAO
      * @param DM pointer of DensityMatrix object

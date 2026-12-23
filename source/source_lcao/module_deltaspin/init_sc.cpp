@@ -75,6 +75,9 @@ void spinconstrain::SpinConstrain<TK>::init_sc(double sc_thr_in,
     // These are parsed from the STRU file's "sc_mag" and "lambda" keywords
     this->set_target_mag(ucell.get_target_mag());
     this->lambda_ = ucell.get_lambda();
+    // Branch: initialize the separate penalty-potential channel to zero so
+    // the effective DeltaSpin coefficient is lambda_ + penalty_ = lambda_.
+    this->penalty_.assign(this->lambda_.size(), ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
     this->constrain_ = ucell.get_constrain();
 
     // Step 5: CRITICAL FIX for collinear spin (nspin=2)

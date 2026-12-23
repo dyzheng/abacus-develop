@@ -90,10 +90,10 @@ void hamilt::DeltaSpin<hamilt::OperatorLCAO<TK, TR>>::contributeHR()
     // if lambda has changed, calculate the dHR^I = dlambda^I\sum_{lm}<phi_mu|alpha^I_{lm}><alpha^I_{lm}|phi_{nu,R}> 
     spinconstrain::SpinConstrain<TK>& sc = spinconstrain::SpinConstrain<TK>::getScInstance();
     // there are three case for contributeHR
-    // 1. HR is being rebuilt from scratch (hr_done=false): reset lambda_save and add full lambda
-    // 2. HR exists but lambda has changed (hr_done=true, sc_hr_done=false or update_lambda_=true):
-    //    compute incremental delta = lambda - lambda_save and add to existing HR
-    // 3. HR exists and lambda has not changed: do nothing
+    // 1. HR is being rebuilt from scratch (hr_done=false): reset lambda_save and add full total coefficient
+    // 2. HR exists but the total coefficient has changed (hr_done=true, sc_hr_done=false or update_lambda_=true):
+    //    compute incremental delta = (lambda + penalty) - total_save and add to existing HR
+    // 3. HR exists and the total coefficient has not changed: do nothing
     if(!this->hr_done)
     {
         // HR is being rebuilt from scratch, so the old DS contribution is gone
@@ -113,24 +113,37 @@ void hamilt::DeltaSpin<hamilt::OperatorLCAO<TK, TR>>::contributeHR()
         this->initialized = true;
     }
     auto& lambda = sc.get_sc_lambda();
-    
+    // State-dependent penalty potential is kept in a separate channel from the
+    // Lagrange multiplier. The operator always applies the absolute total
+    // coefficient v_tot = lambda + penalty and stores v_tot in lambda_save, so
+    // changing the penalty never double-counts incremental lambda updates.
+    const auto& penalty = sc.get_sc_penalty();
+    const bool has_penalty = (penalty.size() == lambda.size());
+
     for(int iat=0;iat<this->ucell->nat;iat++)
     {
         if(!this->constraint_atom_list[iat])
         {
             continue;
         }
-        // calculate the delta lambda to update the real space Hamiltonian
+        // Total applied coefficient (lambda + penalty) for this atom.
+        ModuleBase::Vector3<double> total = lambda[iat];
+        // Branch: fold the separate penalty channel (e.g. ALM k*(M-target)).
+        if (has_penalty)
+        {
+            total = total + penalty[iat];
+        }
+        // calculate the delta coefficient to update the real space Hamiltonian
         std::vector<double> current_lambda;
         if(this->nspin==4)
         {
-            current_lambda = {lambda[iat].x - this->lambda_save[iat*3], 
-            lambda[iat].y - this->lambda_save[iat*3+1], 
-            lambda[iat].z - this->lambda_save[iat*3+2]};
+            current_lambda = {total.x - this->lambda_save[iat*3], 
+            total.y - this->lambda_save[iat*3+1], 
+            total.z - this->lambda_save[iat*3+2]};
         }
         else if(this->nspin==2)
         {
-            current_lambda = {lambda[iat].z-this->lambda_save[iat*3+2], 0.0, 0.0};
+            current_lambda = {total.z-this->lambda_save[iat*3+2], 0.0, 0.0};
         }
         std::vector<TR> coefficients(this->nspin);
 
@@ -174,7 +187,8 @@ void hamilt::DeltaSpin<hamilt::OperatorLCAO<TK, TR>>::contributeHR()
         }
     }
 
-    // save lambda to lambda_save or update the current_spin in NSPIN=2
+    // save the total applied coefficient (lambda + penalty) to lambda_save
+    // or update the current_spin in NSPIN=2
     this->update_lambda_[this->current_spin] = false;
     if(this->current_spin == this->spin_num - 1)
     {
@@ -182,9 +196,15 @@ void hamilt::DeltaSpin<hamilt::OperatorLCAO<TK, TR>>::contributeHR()
         {
             if(this->constraint_atom_list[i])
             {
+                ModuleBase::Vector3<double> total = lambda[i];
+                // Branch: record the same total coefficient that was applied.
+                if (has_penalty)
+                {
+                    total = total + penalty[i];
+                }
                 for(int j=0;j<3;j++)
                 {   
-                    this->lambda_save[i*3+j] = lambda[i][j];
+                    this->lambda_save[i*3+j] = total[j];
                 }
             }
         }

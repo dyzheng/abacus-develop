@@ -3,6 +3,7 @@
 #include <iostream>
 #include <cmath>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 
@@ -454,6 +455,24 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_lambda_loop(int out
 {
     int nat = this->get_nat();
     int ntype = this->get_ntype();
+
+#ifdef __LCAO
+    // Branch: opt-in fixed-H inner ALM with the absolute penalty-potential
+    // channel (LCAO, magnitude constraints only). It uses the same fixed-H
+    // controlled diagonalizations as the legacy loop, but drives mu/k from a
+    // measured susceptibility instead of the BFGS line search. Default (env
+    // unset) is untouched.
+    if (std::getenv("ABA_ALM_INNER") != nullptr
+        && PARAM.inp.basis_type == "lcao" && !this->direction_only_)
+    {
+        this->run_lambda_loop_alm(outer_step, rerun);
+        return;
+    }
+#endif
+
+    // Branch: the legacy BFGS loop applies only the Lagrange multiplier; clear
+    // any residual penalty offset left by an earlier experimental path.
+    this->penalty_.assign(nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
 
     // =============================================================
     // RESET ACCELERATION STATE FOR THIS SCF ITERATION

@@ -23,12 +23,19 @@ SpinConstrain<TK>& SpinConstrain<TK>::getScInstance()
 }
 
 /**
- * @brief Calculate the spin constraint energy correction: E_scon = -sum_i (lambda_i . Mi_i).
+ * @brief Calculate the spin constraint energy correction:
+ *        E_scon = -sum_i ((lambda_i + penalty_i) . Mi_i).
  *
  * @details Under the unified convention E' = E + Σ λ·(M - M_target),
- * the Hamiltonian correction is H_DS = +λ·σ. This adds +sum(λ·Mi) to eband
- * (since deband does not include H_DS). To recover E_DFT:
- *   E_DFT = E_KS - sum(λ·Mi) = E_KS + E_scon
+ * the Hamiltonian correction is H_DS = +(lambda + penalty)·σ. This adds
+ * +sum((lambda+penalty)·Mi) to eband (since deband does not include H_DS).
+ * To recover E_DFT:
+ *   E_DFT = E_KS - sum((lambda+penalty)·Mi) = E_KS + E_scon
+ *
+ * The penalty channel is kept separate from lambda_ so that a state-dependent
+ * ALM penalty potential (k*(M-target)) does not corrupt the incremental
+ * lambda_save bookkeeping in the DeltaSpin operator. When penalty_ is empty
+ * or zero this reduces exactly to the legacy -sum(lambda·Mi) convention.
  *
  * Returns 0.0 if lambda_ or Mi_ have not been initialized yet.
  *
@@ -43,11 +50,17 @@ double SpinConstrain<TK>::cal_escon()
         return this->escon_;
     }
     int nat = this->get_nat();
+    const bool has_penalty = (this->penalty_.size() == this->lambda_.size());
     for (int iat = 0; iat < nat; iat++)
     {
-        this->escon_ -= this->lambda_[iat].x * this->Mi_[iat].x;
-        this->escon_ -= this->lambda_[iat].y * this->Mi_[iat].y;
-        this->escon_ -= this->lambda_[iat].z * this->Mi_[iat].z;
+        // Branch: fold the state-dependent penalty potential into the energy
+        // bookkeeping exactly as it was applied to the Hamiltonian.
+        const double px = has_penalty ? this->penalty_[iat].x : 0.0;
+        const double py = has_penalty ? this->penalty_[iat].y : 0.0;
+        const double pz = has_penalty ? this->penalty_[iat].z : 0.0;
+        this->escon_ -= (this->lambda_[iat].x + px) * this->Mi_[iat].x;
+        this->escon_ -= (this->lambda_[iat].y + py) * this->Mi_[iat].y;
+        this->escon_ -= (this->lambda_[iat].z + pz) * this->Mi_[iat].z;
     }
     return this->escon_;
 }

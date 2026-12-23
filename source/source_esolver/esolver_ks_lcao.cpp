@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include "source_base/parallel_reduce.h"
 #include "esolver_ks_lcao.h"
 #include "source_base/module_external/blacs_connector.h"
 #include "source_cell/module_neighbor/sltk_atom_arrange.h"
@@ -673,8 +674,16 @@ void ESolver_KS_LCAO<TK, TR>::iter_init(UnitCell& ucell, const int istep, const 
     // call iter_init() of ESolver_KS
     ESolver_KS::iter_init(ucell, istep, iter);
 
-    module_charge::chgmixing_ks_lcao(iter, this->p_chgmix, this->dftu, 
-      this->dmat.dm->get_DMR_pointer(1)->get_nnr(), PARAM.inp); 
+    // Branch: the DASSP/dense-lambda inner solver updates the density matrix
+    // directly and performs its own KS solve at the end, so it bypasses the
+    // Broyden/Pulay density mixing that would otherwise compete with the
+    // DASSP update; legacy/unsupported paths keep mixing unchanged.
+    if (!(PARAM.inp.sc_mag_switch && PARAM.inp.sc_lambda_strategy == "dassp"
+          && PARAM.inp.nspin == 4))
+    {
+        module_charge::chgmixing_ks_lcao(iter, this->p_chgmix, this->dftu,
+          this->dmat.dm->get_DMR_pointer(1)->get_nnr(), PARAM.inp);
+    }
 
     if (iter == 1)
     {
@@ -772,6 +781,47 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
     this->pelec->f_en.eband = 0.0;
     this->pelec->f_en.demet = 0.0;
     bool skip_charge = PARAM.inp.calculation == "nscf" ? true : false;
+
+    // Branch: optional E1 diagnostic comparing the mixed input rho with the
+    // density represented by the current DMK/DMR before the DASSP solve.
+    if (PARAM.inp.sc_mag_switch && PARAM.inp.sc_lambda_strategy == "dassp"
+        && PARAM.inp.nspin == 4 && std::getenv("ABA_DASSP_DIAG_RESID") != nullptr
+        && iter > 1 && this->dmat.dm != nullptr)
+    {
+        const int nrxx = this->chr.rhopw->nrxx;
+        std::vector<std::vector<double>> rho_backup(4, std::vector<double>(nrxx));
+        for (int is = 0; is < 4; ++is)
+        {
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                rho_backup[is][ir] = this->chr.rho[is][ir];
+            }
+        }
+        LCAO_domain::dm2rho(this->dmat.dm->get_DMR_vector(), 4, &this->chr);
+        double diff_l1 = 0.0;
+        for (int is = 0; is < 4; ++is)
+        {
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                diff_l1 += std::abs(this->chr.rho[is][ir] - rho_backup[is][ir]);
+            }
+        }
+#ifdef __MPI
+        Parallel_Reduce::reduce_pool(diff_l1);
+#endif
+        const double dmr_rho_norm = (PARAM.inp.nelec > 0.0 && this->chr.rhopw->nxyz > 0)
+            ? diff_l1 * ucell.omega / static_cast<double>(this->chr.rhopw->nxyz)
+                / PARAM.inp.nelec : diff_l1;
+        for (int is = 0; is < 4; ++is)
+        {
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                this->chr.rho[is][ir] = rho_backup[is][ir];
+            }
+        }
+        GlobalV::ofs_running << "[dassp-resid] iter=" << iter
+                             << " dmr_rho=" << dmr_rho_norm << "\n";
+    }
 
     // =====================================================================
     // 2) DeltaSpin: inner lambda loop to constrain atomic magnetic moments
@@ -1089,6 +1139,77 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
 
     // 6) calculate delta energy
     this->pelec->f_en.deband = this->pelec->cal_delta_eband(ucell);
+
+    // Branch: E1 detailed residual diagnostic (per spin component + dual
+    // constraint metrics). Optional to avoid altering normal logging/cost.
+    if (PARAM.inp.sc_mag_switch && PARAM.inp.sc_lambda_strategy == "dassp"
+        && PARAM.inp.nspin == 4 && std::getenv("ABA_DASSP_DIAG_RESID") != nullptr)
+    {
+        const int nrxx = this->chr.rhopw->nrxx;
+        const double scale = (PARAM.inp.nelec > 0.0 && this->chr.rhopw->nxyz > 0)
+            ? ucell.omega / static_cast<double>(this->chr.rhopw->nxyz)
+                / PARAM.inp.nelec : 1.0;
+        double comp_l1[4] = {0.0, 0.0, 0.0, 0.0};
+        for (int is = 0; is < 4; ++is)
+        {
+            for (int ir = 0; ir < nrxx; ++ir)
+            {
+                comp_l1[is] += std::abs(this->chr.rho[is][ir]
+                                        - this->chr.rho_save[is][ir]);
+            }
+#ifdef __MPI
+            Parallel_Reduce::reduce_pool(comp_l1[is]);
+#endif
+            comp_l1[is] *= scale;
+        }
+        spinconstrain::SpinConstrain<TK>& sc_res
+            = spinconstrain::SpinConstrain<TK>::getScInstance();
+        const double qres_res = sc_res.get_last_dassp_qres();
+        const auto& mi_res = sc_res.get_Mi();
+        const auto& tgt_res = sc_res.get_target_mag();
+        const auto& con_res = sc_res.get_constrain();
+        double mi_err_max = 0.0;
+        for (size_t ia = 0; ia < mi_res.size(); ++ia)
+        {
+            if (con_res[ia].x != 0) mi_err_max = std::max(mi_err_max,
+                std::abs(mi_res[ia].x - tgt_res[ia].x));
+            if (con_res[ia].y != 0) mi_err_max = std::max(mi_err_max,
+                std::abs(mi_res[ia].y - tgt_res[ia].y));
+            if (con_res[ia].z != 0) mi_err_max = std::max(mi_err_max,
+                std::abs(mi_res[ia].z - tgt_res[ia].z));
+        }
+        GlobalV::ofs_running
+            << "[dassp-resid] iter=" << iter
+            << " drho=" << this->drho
+            << " charge=" << comp_l1[0]
+            << " mx=" << comp_l1[1]
+            << " my=" << comp_l1[2]
+            << " mz=" << comp_l1[3]
+            << " qres=" << qres_res
+            << " mi_err_max=" << mi_err_max
+            << " density_ok=" << ((this->drho < this->scf_thr) ? 1 : 0)
+            << " constraint_ok=" << ((qres_res < PARAM.inp.sc_thr) ? 1 : 0)
+            << "\n";
+    }
+
+    // Branch: optional magnetic-density consistency diagnostic for DASSP.
+    // Compare the mixed input spin density (rho_save) against the DASSP
+    // constrained output density (rho) to diagnose outer-mixing drift.
+    if (PARAM.inp.sc_mag_switch && PARAM.inp.sc_lambda_strategy == "dassp"
+        && PARAM.inp.nspin == 4 && std::getenv("ABA_DASSP_DIAG_MAG") != nullptr)
+    {
+        const double in_mx = this->chr.cal_rho2ne(this->chr.rho_save[1]);
+        const double in_my = this->chr.cal_rho2ne(this->chr.rho_save[2]);
+        const double in_mz = this->chr.cal_rho2ne(this->chr.rho_save[3]);
+        const double out_mx = this->chr.cal_rho2ne(this->chr.rho[1]);
+        const double out_my = this->chr.cal_rho2ne(this->chr.rho[2]);
+        const double out_mz = this->chr.cal_rho2ne(this->chr.rho[3]);
+        GlobalV::ofs_running
+            << "[dassp-mag] iter=" << iter
+            << " in=(" << in_mx << "," << in_my << "," << in_mz << ")"
+            << " out=(" << out_mx << "," << out_my << "," << out_mz << ")"
+            << "\n";
+    }
 }
 
 
@@ -1197,11 +1318,264 @@ void ESolver_KS_LCAO<TK, TR>::iter_finish(UnitCell& ucell, const int istep, int&
                                          << "  T=" << target[ia][ic] << std::endl;
     }
 
+    // Branch: experimental DASSP nspin=4 DMK-space outer mixing. Mixing the
+    // constrained density matrix (rather than real-space rho) preserves the
+    // linear DASSP moment constraints; dm2rho then keeps rho/H consistent.
+    if (PARAM.inp.sc_mag_switch && PARAM.inp.sc_lambda_strategy == "dassp"
+        && PARAM.inp.nspin == 4)
+    {
+        const char* dmk_env = std::getenv("ABA_DASSP_OUTER_DMK");
+        const std::string dmk_mode = (dmk_env == nullptr) ? std::string()
+                                                          : std::string(dmk_env);
+        const bool dmk_enabled = !(dmk_mode.empty() || dmk_mode == "0"
+            || dmk_mode == "false" || dmk_mode == "off");
+        if (dmk_enabled)
+        {
+            using dmk_blocks = std::vector<std::vector<TK>>;
+            static dmk_blocks dmk_input_prev;
+            static std::vector<dmk_blocks> dmk_x_hist;
+            static std::vector<dmk_blocks> dmk_f_hist;
+            auto& dmk_mutable = this->dmat.dm->get_DMK_vector();
+            if (iter == 1)
+            {
+                dmk_x_hist.clear();
+                dmk_f_hist.clear();
+                dmk_input_prev = dmk_mutable;
+            }
+            else if (iter == 2)
+            {
+                // iter1 is the initial unconstrained KS solve; store its
+                // output as the first constrained-step input for iter3.
+                dmk_input_prev = dmk_mutable;
+            }
+            else if (this->drho >= this->scf_thr)
+            {
+                const char* a_env = std::getenv("ABA_DASSP_OUTER_DMK_ALPHA");
+                double alpha_dmk = (a_env == nullptr) ? 0.2 : std::atof(a_env);
+                alpha_dmk = std::max(0.0, std::min(1.0, alpha_dmk));
+                const bool use_pulay = (dmk_mode == "pulay"
+                    || dmk_mode == "pulay_proj");
+                const char* nd_env = std::getenv("ABA_DASSP_OUTER_DMK_NDIM");
+                int ndim = (nd_env == nullptr) ? 8 : std::atoi(nd_env);
+                ndim = std::max(2, std::min(20, ndim));
+                dmk_blocks dmk_f = dmk_mutable;
+                bool shape_ok = (dmk_input_prev.size() == dmk_f.size());
+                if (shape_ok)
+                {
+                    for (size_t ib = 0; ib < dmk_f.size(); ++ib)
+                    {
+                        shape_ok = shape_ok
+                            && (dmk_input_prev[ib].size() == dmk_f[ib].size());
+                    }
+                }
+                if (shape_ok)
+                {
+                    for (size_t ib = 0; ib < dmk_f.size(); ++ib)
+                    {
+                        for (size_t i = 0; i < dmk_f[ib].size(); ++i)
+                        {
+                            dmk_f[ib][i] = dmk_mutable[ib][i]
+                                - dmk_input_prev[ib][i];
+                        }
+                    }
+                    double max_change = 0.0;
+                    if (!use_pulay)
+                    {
+                        for (size_t ib = 0; ib < dmk_mutable.size(); ++ib)
+                        {
+                            for (size_t i = 0; i < dmk_mutable[ib].size(); ++i)
+                            {
+                                max_change = std::max(max_change,
+                                    std::abs(dmk_f[ib][i]));
+                                dmk_input_prev[ib][i] += alpha_dmk * dmk_f[ib][i];
+                                dmk_mutable[ib][i] = dmk_input_prev[ib][i];
+                            }
+                        }
+                    }
+                    else
+                    {
+                        dmk_x_hist.push_back(dmk_input_prev);
+                        dmk_f_hist.push_back(dmk_f);
+                        while (static_cast<int>(dmk_x_hist.size()) > ndim)
+                        {
+                            dmk_x_hist.erase(dmk_x_hist.begin());
+                            dmk_f_hist.erase(dmk_f_hist.begin());
+                        }
+                        const int m = static_cast<int>(dmk_f_hist.size());
+                        auto real_dot = [](const dmk_blocks& a,
+                                           const dmk_blocks& b) -> double {
+                            double s = 0.0;
+                            for (size_t ib = 0; ib < a.size(); ++ib)
+                            {
+                                for (size_t i = 0; i < a[ib].size(); ++i)
+                                {
+                                    if constexpr (std::is_same<TK, std::complex<double>>::value)
+                                    {
+                                        s += std::real(std::conj(a[ib][i]) * b[ib][i]);
+                                    }
+                                    else
+                                    {
+                                        s += a[ib][i] * b[ib][i];
+                                    }
+                                }
+                            }
+                            return s;
+                        };
+                        double diag_max = 1e-30;
+                        for (int i = 0; i < m; ++i)
+                        {
+                            diag_max = std::max(diag_max,
+                                std::abs(real_dot(dmk_f_hist[i], dmk_f_hist[i])));
+                        }
+                        const double reg = 1e-10 * diag_max;
+                        std::vector<std::vector<double>> a(m + 1,
+                            std::vector<double>(m + 2, 0.0));
+                        for (int i = 0; i < m; ++i)
+                        {
+                            for (int j = 0; j < m; ++j)
+                            {
+                                a[i][j] = real_dot(dmk_f_hist[i], dmk_f_hist[j]);
+                            }
+                            a[i][i] += reg;
+                            a[i][m] = 1.0;
+                            a[m][i] = 1.0;
+                        }
+                        a[m][m] = 0.0;
+                        a[m][m + 1] = 1.0;
+                        bool solved = true;
+                        for (int col = 0; col <= m; ++col)
+                        {
+                            int pivot = col;
+                            for (int row = col + 1; row <= m; ++row)
+                            {
+                                if (std::abs(a[row][col]) > std::abs(a[pivot][col]))
+                                {
+                                    pivot = row;
+                                }
+                            }
+                            if (std::abs(a[pivot][col]) < 1e-14)
+                            {
+                                solved = false;
+                                break;
+                            }
+                            if (pivot != col) { std::swap(a[pivot], a[col]); }
+                            const double inv = 1.0 / a[col][col];
+                            for (int j = col; j <= m + 1; ++j) { a[col][j] *= inv; }
+                            for (int row = 0; row <= m; ++row)
+                            {
+                                if (row == col) { continue; }
+                                const double factor = a[row][col];
+                                if (std::abs(factor) < 1e-30) { continue; }
+                                for (int j = col; j <= m + 1; ++j)
+                                {
+                                    a[row][j] -= factor * a[col][j];
+                                }
+                            }
+                        }
+                        if (!solved)
+                        {
+                            // Branch: fall back to damped step if Pulay system
+                            // is singular.
+                            for (size_t ib = 0; ib < dmk_mutable.size(); ++ib)
+                            {
+                                for (size_t i = 0; i < dmk_mutable[ib].size(); ++i)
+                                {
+                                    max_change = std::max(max_change,
+                                        std::abs(dmk_f[ib][i]));
+                                    dmk_input_prev[ib][i] += alpha_dmk * dmk_f[ib][i];
+                                    dmk_mutable[ib][i] = dmk_input_prev[ib][i];
+                                }
+                            }
+                        }
+                        else
+                        {
+                            std::vector<double> coeff(m, 0.0);
+                            for (int i = 0; i < m; ++i) { coeff[i] = a[i][m + 1]; }
+                            for (size_t ib = 0; ib < dmk_mutable.size(); ++ib)
+                            {
+                                for (size_t i = 0; i < dmk_mutable[ib].size(); ++i)
+                                {
+                                    TK xmix(0.0);
+                                    TK fmix(0.0);
+                                    for (int j = 0; j < m; ++j)
+                                    {
+                                        xmix += coeff[j] * dmk_x_hist[j][ib][i];
+                                        fmix += coeff[j] * dmk_f_hist[j][ib][i];
+                                    }
+                                    const TK xnew = xmix + alpha_dmk * fmix;
+                                    max_change = std::max(max_change,
+                                        std::abs(xnew - dmk_mutable[ib][i]));
+                                    dmk_input_prev[ib][i] = xnew;
+                                    dmk_mutable[ib][i] = xnew;
+                                }
+                            }
+                        }
+                    }
+                    this->dmat.dm->cal_DMR();
+                    LCAO_domain::dm2rho(this->dmat.dm->get_DMR_vector(),
+                                        PARAM.inp.nspin, &this->chr);
+                    for (int is = 0; is < PARAM.inp.nspin; ++is)
+                    {
+                        this->chr.rhopw->real2recip(this->chr.rho[is],
+                                                    this->chr.rhog[is]);
+                    }
+                    GlobalV::ofs_running
+                        << "[dassp-dmk] iter=" << iter
+                        << " mode=" << dmk_mode
+                        << " alpha=" << alpha_dmk
+                        << " max_change=" << max_change << "\n";
+                }
+            }
+        }
+    }
+
     // call iter_finish() of ESolver_KS, where band gap is printed,
     // eig and occ are printed, magnetization is calculated,
     // charge mixing is performed, potential is updated, 
     // HF and kS energies are computed, meta-GGA, Jason and restart
     ESolver_KS::iter_finish(ucell, istep, iter, conv_esolver);
+
+    // Branch: DASSP nspin=4 joint outer diagnostic. Keep density and
+    // constraint residuals separate so a converged constraint subproblem is
+    // never mistaken for SCF convergence in the running log.
+    if (PARAM.inp.sc_mag_switch && PARAM.inp.sc_lambda_strategy == "dassp"
+        && PARAM.inp.nspin == 4)
+    {
+        spinconstrain::SpinConstrain<TK>& sc_diag
+            = spinconstrain::SpinConstrain<TK>::getScInstance();
+        const double qres_diag = sc_diag.get_last_dassp_qres();
+        const bool density_ok = (this->drho < this->scf_thr);
+        const bool constraint_ok = (qres_diag < PARAM.inp.sc_thr);
+        const auto& lam_diag = sc_diag.get_sc_lambda();
+        double lam_max_diag = 0.0;
+        for (const auto& lv : lam_diag)
+        {
+            lam_max_diag = std::max(lam_max_diag, std::abs(lv.x));
+            lam_max_diag = std::max(lam_max_diag, std::abs(lv.y));
+            lam_max_diag = std::max(lam_max_diag, std::abs(lv.z));
+        }
+        double j_fro_diag = 0.0;
+        if (sc_diag.get_dassp_dense_J_valid())
+        {
+            for (const auto& row : sc_diag.get_dassp_dense_J_cache())
+            {
+                for (double v : row)
+                {
+                    j_fro_diag += v * v;
+                }
+            }
+            j_fro_diag = std::sqrt(j_fro_diag);
+        }
+        GlobalV::ofs_running
+            << "[dassp-outer] iter=" << iter
+            << " drho=" << this->drho
+            << " qres=" << qres_diag
+            << " density_ok=" << (density_ok ? 1 : 0)
+            << " constraint_ok=" << (constraint_ok ? 1 : 0)
+            << " lam_max=" << lam_max_diag
+            << " j_fro=" << j_fro_diag
+            << "\n";
+    }
     // Real-space weight constraint (phase 2, LCAO): read the constraint
     // charges from the mixed density and run the outer-loop bookkeeping
     // (reference recording / M4 secant step / audit line), mirroring the PW

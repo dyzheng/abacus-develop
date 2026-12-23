@@ -56,6 +56,15 @@ class ModelProblem : public DasspProblem
         b_ = std::move(b);
     }
 
+    /// Enable/disable the chi_0 density-response metric for the Y step in run().
+    void set_metric(const bool enable, const double eps_reg = 1e-8,
+                    const double temperature = 0.0)
+    {
+        use_metric_ = enable;
+        metric_eps_reg_ = eps_reg;
+        metric_temperature_ = temperature;
+    }
+
     int n() const override { return n_; }
     int p() const override { return p_; }
     const std::vector<Mat>& W() const override { return W_; }
@@ -83,11 +92,25 @@ class ModelProblem : public DasspProblem
         occupied_projector(A, identity_mat(n_), p_, X, P, gap);
     }
 
+    void precondition_gradient(const Mat& Y, const Mat& G, Mat& out) const override
+    {
+        // Branch: default identity metric preserves the legacy matrix model.
+        if (!use_metric_)
+        {
+            out = G;
+            return;
+        }
+        out = response_metric_apply(H_, Y, G, metric_eps_reg_, metric_temperature_);
+    }
+
   private:
     Mat H_;
     double U_;
     int p_;
     int n_;
+    bool use_metric_ = false;
+    double metric_eps_reg_ = 1e-8;
+    double metric_temperature_ = 0.0;
     std::vector<Mat> W_;
     std::vector<double> b_;
 };

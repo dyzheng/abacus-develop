@@ -450,6 +450,404 @@ inline bool occupied_projector(const Mat& A, const Mat& S, const int p,
     return true;
 }
 
+/// Matrix product C = A B for dense matrices (no dimensions checked beyond
+/// the inner size; returns an empty matrix when any dimension is zero).
+inline Mat mat_mul(const Mat& A, const Mat& B)
+{
+    const int n = static_cast<int>(A.size());
+    const int k = (n > 0) ? static_cast<int>(A[0].size()) : 0;
+    const int m = (B.empty() ? 0 : static_cast<int>(B[0].size()));
+    Mat C(n, std::vector<cd>(m, cd(0.0, 0.0)));
+    // Branch: empty product has no entries to accumulate.
+    if (n == 0 || k == 0 || m == 0)
+    {
+        return C;
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        for (int l = 0; l < k; ++l)
+        {
+            const cd a = A[i][l];
+            // Branch: skip exact zeros to keep model tests fast.
+            if (a == cd(0.0, 0.0))
+            {
+                continue;
+            }
+            for (int j = 0; j < m; ++j)
+            {
+                C[i][j] += a * B[l][j];
+            }
+        }
+    }
+    return C;
+}
+
+/// Conjugate transpose A^H (returns an empty matrix for A empty).
+inline Mat mat_conj_transpose(const Mat& A)
+{
+    const int n = static_cast<int>(A.size());
+    const int m = (n > 0) ? static_cast<int>(A[0].size()) : 0;
+    Mat out(m, std::vector<cd>(n, cd(0.0, 0.0)));
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < m; ++j)
+        {
+            out[j][i] = std::conj(A[i][j]);
+        }
+    }
+    return out;
+}
+
+/// Hermitian symmetrization: H <- (H + H^H)/2.
+inline void hermitian_symmetrize(Mat& H)
+{
+    const int n = static_cast<int>(H.size());
+    for (int i = 0; i < n; ++i)
+    {
+        H[i][i] = cd(std::real(H[i][i]), 0.0);
+        for (int j = i + 1; j < n; ++j)
+        {
+            const cd avg = 0.5 * (H[i][j] + std::conj(H[j][i]));
+            H[i][j] = avg;
+            H[j][i] = std::conj(avg);
+        }
+    }
+}
+
+/**
+ * @brief Independent-particle density response metric chi_0 applied to G.
+ *
+ * Diagonalizes the Hermitian one-particle operator H (eigenvalues ev, columns
+ * of V) and reads occupations f_i from the diagonal of Y in that eigenbasis.
+ * Returns R(G) with matrix elements in the H eigenbasis
+ *
+ *   [R(G)]_ij = (f_i - f_j) / (ev_j - ev_i) * G_ij   (i != j),
+ *   [R(G)]_ii = 0.
+ *
+ * This is the missing "Fock -> density" metric: the descent step is
+ * Y <- Y - eta * R(G), so eta is dimensionless while R(G) has the units of a
+ * density response (G [Ry] divided by ev [Ry]). Degenerate pairs are
+ * regularized with a denominator floor eps_reg (0 = no regularization).
+ *
+ * Finite-temperature / metallic extension (temperature > 0): adds the diagonal
+ * occupation response at fixed electron number,
+ *
+ *   g_i = f_i (1 - f_i) / temperature   (Fermi-Dirac -df/deps),
+ *   dmu = sum_i g_i G_ii / sum_i g_i,
+ *   [R(G)]_ii = g_i (G_ii - dmu),
+ *
+ * so sum_i [R(G)]_ii = 0 (number conservation) and
+ * <G,R(G)>_diag = sum_i g_i (G_ii - dmu)^2 >= 0. With temperature <= 0 only
+ * the orbital-rotation (occupied-virtual) response is kept (integer T=0 case).
+ */
+inline Mat response_metric_apply(const Mat& H, const Mat& Y, const Mat& G,
+                                 const double eps_reg = 0.0,
+                                 const double temperature = 0.0)
+{
+    const int n = static_cast<int>(H.size());
+    Mat out = zero_mat(n);
+    // Branch: nothing to transform for an empty matrix.
+    if (n == 0)
+    {
+        return out;
+    }
+    std::vector<double> ev;
+    Mat V;
+    herm_eigh(H, ev, V);
+    const Mat Vh = mat_conj_transpose(V);
+    const Mat Gt = mat_mul(Vh, mat_mul(G, V));
+    const Mat Yt = mat_mul(Vh, mat_mul(Y, V));
+    std::vector<double> occ(n, 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+        occ[i] = std::real(Yt[i][i]);
+    }
+    Mat Rt = zero_mat(n);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = i + 1; j < n; ++j)
+        {
+            double dE = ev[j] - ev[i];
+            // Branch: regularize near-degenerate denominators when requested.
+            // The floor keeps a fixed positive orientation for the pair i<j,
+            // and the Hermitian partner is filled from the same coefficient so
+            // the response remains symmetric even at exact degeneracy.
+            if (eps_reg > 0.0 && std::fabs(dE) < eps_reg)
+            {
+                dE = (dE < 0.0 ? -eps_reg : eps_reg);
+            }
+            // Branch: exactly zero denominator without regularization -> drop.
+            if (std::fabs(dE) < 1e-300)
+            {
+                continue;
+            }
+            const double coef = (occ[i] - occ[j]) / dE;
+            Rt[i][j] = coef * Gt[i][j];
+            Rt[j][i] = std::conj(Rt[i][j]);
+        }
+    }
+    // Branch: finite-temperature diagonal occupation response with fixed-N
+    // projection; disabled at zero temperature (integer occupations).
+    if (temperature > 0.0)
+    {
+        std::vector<double> g(n, 0.0);
+        double sum_g = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double f = std::min(1.0, std::max(0.0, occ[i]));
+            g[i] = f * (1.0 - f) / temperature;
+            sum_g += g[i];
+        }
+        // Branch: only project when at least one level has finite occupation
+        // derivative (otherwise there is no diagonal metallic response).
+        if (sum_g > 1e-300)
+        {
+            double num = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                num += g[i] * std::real(Gt[i][i]);
+            }
+            const double dmu = num / sum_g;
+            for (int i = 0; i < n; ++i)
+            {
+                Rt[i][i] = cd(g[i] * (std::real(Gt[i][i]) - dmu), 0.0);
+            }
+        }
+    }
+    out = mat_mul(V, mat_mul(Rt, Vh));
+    hermitian_symmetrize(out);
+    return out;
+}
+
+/**
+ * @brief Generalized-metric version of response_metric_apply (S != I).
+ *
+ * Uses S = L L^H and the orthonormal representation
+ *   H_tilde = L^{-1} H L^{-H},  G_tilde = L^{-1} G L^{-H},
+ *   Y_tilde = L^H Y L,
+ * applies response_metric_apply in the tilde basis, and transforms the
+ * density response back as R_AO = L^{-H} R_tilde L^{-1}.
+ * Returns false when S is not positive definite.
+ */
+inline bool response_metric_apply_generalized(const Mat& H, const Mat& S,
+                                              const Mat& Y, const Mat& G,
+                                              Mat& out, const double eps_reg = 0.0,
+                                              const double temperature = 0.0)
+{
+    const int n = static_cast<int>(H.size());
+    out.clear();
+    // Branch: empty problem has an empty response.
+    if (n == 0)
+    {
+        out = zero_mat(0);
+        return true;
+    }
+    Mat L;
+    // Branch: overlap must be positive definite for the generalized metric.
+    if (!cholesky_lower(S, L))
+    {
+        return false;
+    }
+    // Operator/density-gradient transform: L^{-1} A L^{-H} for Hermitian A.
+    auto to_tilde_op = [&](const Mat& A) {
+        const Mat A1 = forward_solve_lower(L, A);
+        return forward_solve_lower(L, mat_conj_transpose(A1));
+    };
+    // Density transform back: L^{-H} B L^{-1} for Hermitian B.
+    auto from_tilde_density = [&](const Mat& Bt) {
+        const Mat C = back_solve_lower_herm(L, Bt);
+        return back_solve_lower_herm(L, mat_conj_transpose(C));
+    };
+    const Mat Ht = to_tilde_op(H);
+    const Mat Gt = to_tilde_op(G);
+    // Density transform forward: Y_tilde = L^H Y L.
+    const Mat Lh = mat_conj_transpose(L);
+    const Mat Yt = mat_mul(Lh, mat_mul(Y, L));
+    const Mat Rt = response_metric_apply(Ht, Yt, Gt, eps_reg, temperature);
+    out = from_tilde_density(Rt);
+    hermitian_symmetrize(out);
+    return true;
+}
+
+/**
+ * @brief χ0 metric applied directly in an S-orthonormal eigenbasis X.
+ *
+ * Avoids re-diagonalizing H in LCAO adiabatic loops: the caller supplies the
+ * S-orthonormal eigenvectors X (columns) and eigenvalues ev of H, e.g. from
+ * the generalized eigensolver. Matrix elements are
+ *   G_eig = X^H G X,
+ *   f_i   = [X^H S Y S X]_ii,
+ * and the response is returned as X R_eig X^H. For an orthonormal S = I this
+ * reduces to response_metric_apply(H,Y,G) in the eigenbasis of H.
+ */
+inline Mat response_metric_apply_s_basis(const Mat& X, const std::vector<double>& ev,
+                                         const Mat& S, const Mat& Y, const Mat& G,
+                                         const double eps_reg = 0.0,
+                                         const double temperature = 0.0)
+{
+    const int n = static_cast<int>(X.size());
+    Mat out = zero_mat(n);
+    // Branch: empty basis has an empty response.
+    if (n == 0)
+    {
+        return out;
+    }
+    const Mat Xh = mat_conj_transpose(X);
+    const Mat G_eig = mat_mul(Xh, mat_mul(G, X));
+    const Mat SX = mat_mul(S, X);
+    const Mat SXh = mat_conj_transpose(SX);
+    const Mat Y_eig = mat_mul(SXh, mat_mul(Y, SX));
+    std::vector<double> occ(n, 0.0);
+    for (int i = 0; i < n; ++i)
+    {
+        occ[i] = std::real(Y_eig[i][i]);
+    }
+    Mat R_eig = zero_mat(n);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = i + 1; j < n; ++j)
+        {
+            double dE = ev[j] - ev[i];
+            // Branch: regularize near-degenerate denominators when requested.
+            if (eps_reg > 0.0 && std::fabs(dE) < eps_reg)
+            {
+                dE = (dE < 0.0 ? -eps_reg : eps_reg);
+            }
+            // Branch: drop an exactly degenerate pair without regularization.
+            if (std::fabs(dE) < 1e-300)
+            {
+                continue;
+            }
+            const double coef = (occ[i] - occ[j]) / dE;
+            R_eig[i][j] = coef * G_eig[i][j];
+            R_eig[j][i] = std::conj(R_eig[i][j]);
+        }
+    }
+    // Branch: finite-temperature diagonal occupation response with fixed-N
+    // projection (same form as response_metric_apply).
+    if (temperature > 0.0)
+    {
+        std::vector<double> g(n, 0.0);
+        double sum_g = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const double f = std::min(1.0, std::max(0.0, occ[i]));
+            g[i] = f * (1.0 - f) / temperature;
+            sum_g += g[i];
+        }
+        // Branch: add the diagonal response only when it is nonzero.
+        if (sum_g > 1e-300)
+        {
+            double num = 0.0;
+            for (int i = 0; i < n; ++i)
+            {
+                num += g[i] * std::real(G_eig[i][i]);
+            }
+            const double dmu = num / sum_g;
+            for (int i = 0; i < n; ++i)
+            {
+                R_eig[i][i] = cd(g[i] * (std::real(G_eig[i][i]) - dmu), 0.0);
+            }
+        }
+    }
+    out = mat_mul(X, mat_mul(R_eig, Xh));
+    hermitian_symmetrize(out);
+    return out;
+}
+
+/// Tangent-space (occupied-virtual) projection of a Hermitian gradient G at a
+/// projector P (orthonormal basis): Q G P + P G Q with Q = I - P.
+inline Mat tangent_projector_gradient(const Mat& G, const Mat& P)
+{
+    const int n = static_cast<int>(G.size());
+    Mat Q = identity_mat(n);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            Q[i][j] -= P[i][j];
+        }
+    }
+    const Mat QG = mat_mul(Q, G);
+    const Mat PG = mat_mul(P, G);
+    Mat out = zero_mat(n);
+    const Mat QGP = mat_mul(QG, P);
+    const Mat PGQ = mat_mul(PG, Q);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            out[i][j] = QGP[i][j] + PGQ[i][j];
+        }
+    }
+    hermitian_symmetrize(out);
+    return out;
+}
+
+/// Anti-Hermitian Grassmann generator for descent: P(eta)=e^{eta K} P e^{-eta K}
+/// with K = P G Q - Q G P (so K = -(QGP-PGQ), K^H = -K).
+inline Mat tangent_generator(const Mat& G, const Mat& P)
+{
+    const int n = static_cast<int>(G.size());
+    Mat Q = identity_mat(n);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            Q[i][j] -= P[i][j];
+        }
+    }
+    const Mat QGP = mat_mul(Q, mat_mul(G, P));
+    const Mat PGQ = mat_mul(P, mat_mul(G, Q));
+    Mat K = zero_mat(n);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            K[i][j] = PGQ[i][j] - QGP[i][j];
+        }
+    }
+    return K;
+}
+
+/// Exponential of an anti-Hermitian K: A = i K is Hermitian, so
+/// exp(K) = V diag(exp(-i ev)) V^H with A = V diag(ev) V^H.
+inline Mat unitary_exp_antihermitian(const Mat& K)
+{
+    const int n = static_cast<int>(K.size());
+    Mat A = zero_mat(n);
+    const cd imag_unit(0.0, 1.0);
+    for (int i = 0; i < n; ++i)
+    {
+        for (int j = 0; j < n; ++j)
+        {
+            A[i][j] = imag_unit * K[i][j];
+        }
+    }
+    hermitian_symmetrize(A);
+    std::vector<double> ev;
+    Mat V;
+    herm_eigh(A, ev, V);
+    const Mat Vh = mat_conj_transpose(V);
+    Mat D = zero_mat(n);
+    for (int i = 0; i < n; ++i)
+    {
+        D[i][i] = std::polar(1.0, -ev[i]);
+    }
+    return mat_mul(V, mat_mul(D, Vh));
+}
+
+/// Unitary retraction D' = U D U^H with U = exp(K), preserving spectrum
+/// (idempotency, trace and positivity of a density matrix).
+inline Mat retract_unitary(const Mat& D, const Mat& K)
+{
+    const Mat U = unitary_exp_antihermitian(K);
+    const Mat Uh = mat_conj_transpose(U);
+    Mat out = mat_mul(U, mat_mul(D, Uh));
+    hermitian_symmetrize(out);
+    return out;
+}
+
 /**
  * @brief Abstract problem the ADMM solver drives.
  *
@@ -458,6 +856,8 @@ inline bool occupied_projector(const Mat& A, const Mat& S, const int p,
  *   build_gradient(Y, G): G = grad f(Y)  (model: H + U diag(Y); KS: Fock H(Y))
  *   xstep(A, X, P, gap):  X = occupied subspace of A, P = X w X^H,
  *                         gap = eps_p - eps_{p-1}
+ *   precondition_gradient(Y, G, out): optional density-response metric R(G)
+ *                         (default identity; e.g. chi_0 from response_metric_apply)
  */
 class DasspProblem
 {
@@ -469,6 +869,12 @@ class DasspProblem
     virtual const std::vector<double>& b() const = 0;  ///< constraint targets
     virtual void build_gradient(const Mat& Y, Mat& G) = 0;
     virtual void xstep(const Mat& A, Mat& X, Mat& P, double& gap) = 0;
+    virtual void precondition_gradient(const Mat& Y, const Mat& G, Mat& out) const
+    {
+        (void)Y;
+        // Branch/default: identity metric preserves the original model.
+        out = G;
+    }
 };
 
 /// Euclidean projection of Y onto Tr(W_a Y) = b_a in the W-span direction.
@@ -708,6 +1114,7 @@ struct DasspParams
     double align_tol = 1e-6;
     double rcond = 1e-6;  ///< rank-revealing Gram; <= 0 -> exact solve
     bool bb = true;       ///< alternate Barzilai-Borwein step for eta
+    bool use_metric = false;  ///< apply problem-supplied density response metric
 };
 
 /// Per-run diagnostics (gauge-fixed multiplier plus residuals for reporting).
@@ -778,11 +1185,13 @@ inline DasspDiagnostics DasspSolver::run(const DasspParams& prm)
     affine_project(Y_, W, b, M, prm.rcond);
 
     Lam_ = zero_mat(n);
-    double eta = 1.0 / prm.beta;
+    // Branch: with the density response metric R(G) already dimensionless,
+    // eta starts at an O(1) damping factor instead of 1/beta (1/Ry).
+    double eta = prm.use_metric ? 1.0 : 1.0 / prm.beta;
     bool bb_toggle = true;
     bool have_prev = false;
     Mat Y_prev;
-    Mat Ghat_prev;
+    Mat step_prev;
     double align = std::numeric_limits<double>::infinity();
 
     std::vector<double> muhat(m, 0.0);
@@ -844,6 +1253,16 @@ inline DasspDiagnostics DasspSolver::run(const DasspParams& prm)
             }
         }
 
+        // ---- Density response metric (optional) ----
+        // Default step is Ghat (identity metric). When enabled, the problem
+        // maps the Fock-like gradient to a dimensionless density step R(Ghat).
+        Mat step = Ghat;
+        // Branch: apply the problem-supplied density response metric.
+        if (prm.use_metric)
+        {
+            prob_->precondition_gradient(Y_, Ghat, step);
+        }
+
         // ---- Clipped alternate Barzilai-Borwein step for eta ----
         if (prm.bb && have_prev)
         {
@@ -855,7 +1274,7 @@ inline DasspDiagnostics DasspSolver::run(const DasspParams& prm)
                 for (int j = 0; j < n; ++j)
                 {
                     const cd s = Y_[i][j] - Y_prev[i][j];
-                    const cd yv = Ghat[i][j] - Ghat_prev[i][j];
+                    const cd yv = step[i][j] - step_prev[i][j];
                     sy += std::real(std::conj(s) * yv);
                     ss += std::norm(s);
                     yy += std::norm(yv);
@@ -872,7 +1291,7 @@ inline DasspDiagnostics DasspSolver::run(const DasspParams& prm)
         }
 
         Y_prev = Y_;
-        Ghat_prev = Ghat;
+        step_prev = step;
         have_prev = true;
         X_last = X;
         gap_last = gap;
@@ -882,7 +1301,7 @@ inline DasspDiagnostics DasspSolver::run(const DasspParams& prm)
         {
             for (int j = 0; j < n; ++j)
             {
-                Y_[i][j] -= eta * Ghat[i][j];
+                Y_[i][j] -= eta * step[i][j];
             }
         }
         affine_project(Y_, W, b, M, prm.rcond);

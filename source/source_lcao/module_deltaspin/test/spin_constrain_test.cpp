@@ -174,6 +174,26 @@ TYPED_TEST(SpinConstrainTest, SetParaV)
     remove("test.log");
 }
 
+TYPED_TEST(SpinConstrainTest, PenaltyChannelSeparateFromLambda)
+{
+    // The penalty channel must be addressable independently of lambda_ so the
+    // DeltaSpin operator can apply lambda_ + penalty_ without corrupting the
+    // incremental lambda_save bookkeeping.
+    std::map<int, int> atomCounts = {
+        {0, 1}
+    };
+    this->sc.set_atomCounts(atomCounts);
+    std::vector<ModuleBase::Vector3<double>> lambda(1, {1.0, 2.0, 3.0});
+    this->sc.set_sc_lambda(lambda.data(), 1);
+    std::vector<ModuleBase::Vector3<double>> penalty(1, {0.1, 0.2, 0.3});
+    this->sc.set_penalty(penalty);
+    EXPECT_DOUBLE_EQ(this->sc.get_sc_lambda()[0].x, 1.0);
+    EXPECT_DOUBLE_EQ(this->sc.get_sc_lambda()[0].z, 3.0);
+    EXPECT_DOUBLE_EQ(this->sc.get_sc_penalty()[0].x, 0.1);
+    EXPECT_DOUBLE_EQ(this->sc.get_sc_penalty()[0].y, 0.2);
+    EXPECT_DOUBLE_EQ(this->sc.get_sc_penalty()[0].z, 0.3);
+}
+
 /*
 TYPED_TEST(SpinConstrainTest, PrintMi)
 {

@@ -50,6 +50,23 @@ void spinconstrain::SpinConstrain<double>::run_lambda_loop(int outer_step,
 {
 }
 
+/// @brief run_lambda_loop_alm stub (TK=double): no-op
+// Branch: the collinear double specialization is a linker-only stub; the
+// fixed-H inner ALM path runs only through the complex<double> specialization.
+template <>
+void spinconstrain::SpinConstrain<double>::run_lambda_loop_alm(int outer_step,
+		bool rerun)
+{
+}
+
+/// @brief run_dassp_lcao_inner stub (TK=double): no-op
+// Branch: the collinear double specialization is a linker-only stub; the LCAO
+// DASSP inner loop runs only through the complex<double> specialization.
+template <>
+void spinconstrain::SpinConstrain<double>::run_dassp_lcao_inner(int outer_step)
+{
+}
+
 /// @brief run_dassp_loop stub (TK=double): no-op
 // Branch: the collinear double specialization is a linker-only stub (all real
 // computation runs through the complex<double> specialization); the DASSP
