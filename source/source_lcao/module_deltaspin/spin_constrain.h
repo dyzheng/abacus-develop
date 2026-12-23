@@ -337,6 +337,14 @@ public:
   void run_dassp_lcao_inner(int outer_step);
 
   /**
+   * @brief PW-basis ensemble single-loop step (LCAO nspin4/DFT+U-independent).
+   *
+   * Operates in the orthonormal PW Kohn-Sham subspace and uses the existing
+   * OnsiteProjector becp matrices for the atomic moment constraints.
+   */
+  void run_dassp_pw_inner(int outer_step);
+
+  /**
    * @brief DASSP SCF-level single-loop entry (skeleton, multi-session refactor).
    *
    * @details Placeholder for the density-matrix DASSP single loop that will

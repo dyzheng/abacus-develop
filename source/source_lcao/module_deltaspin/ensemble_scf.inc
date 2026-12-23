@@ -299,8 +299,12 @@ struct Solver
             // Normalize the fixture direction only when explicit spin-axis restoration is requested.
             if (std::getenv("ENS_AXIS")) {
                 const double normdir=std::sqrt(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]);
-                for (auto& v:dir) v/=normdir;
-                axis=dir;
+                // Branch: only install an axis when a non-zero target direction exists
+                // (e.g. unconstrained first atom in FeO must not divide by zero).
+                if (normdir > 1e-12) {
+                    for (auto& v:dir) v/=normdir;
+                    axis=dir;
+                }
             }
             // One extra eigenspectrum at initialization for a frozen-spectrum diagnostic.
             init_f.resize(w.size());

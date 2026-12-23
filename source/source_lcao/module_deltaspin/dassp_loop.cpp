@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <random>
 #include <vector>
 
 /**
@@ -45,6 +46,8 @@
 #include "source_hsolver/diago_iter_assist.h"
 #include "source_base/module_external/blas_connector.h"
 #include "source_estate/occupy.h"
+#include "source_pw/module_pwdft/onsite_proj.h"
+#include "source_estate/elecstate_pw.h"
 
 namespace
 {
@@ -1724,8 +1727,19 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_lcao_inner(in
             b.push_back(this->target_mag_[c.first][c.second]);
             mi.push_back(this->Mi_[c.first][c.second]);
         }
+        ensfe::Real axis_dir(3, 0.0);
+        for (int ia = 0; ia < this->get_nat(); ++ia)
+        {
+            const auto& tv = this->target_mag_[ia];
+            const double tnorm = std::sqrt(tv.x * tv.x + tv.y * tv.y + tv.z * tv.z);
+            if (tnorm > 1e-12)
+            {
+                axis_dir = {tv.x, tv.y, tv.z};
+                break;
+            }
+        }
         solver.advance(outer_step,Yk,Hk,Wk,b,wks,nloc,PARAM.inp.nelec,
-                       PARAM.inp.smearing_sigma,Occupy::gaussian_type,this->get_drho(),mi,{this->target_mag_[0].x,this->target_mag_[0].y,this->target_mag_[0].z});
+                       PARAM.inp.smearing_sigma,Occupy::gaussian_type,this->get_drho(),mi,axis_dir);
         // Only the initial KS step uses the native band arrays. Rebuild the
         // band contraction and generalized entropy directly from the full D.
         this->pelec->f_en.eband=ensfe::dot(Hk,Yk,wks);
@@ -3884,6 +3898,760 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_alm_scf_step(int it
     }
     GlobalV::ofs_running << "[dassp-alm] iter=" << iter << " maxres=" << maxres
                          << " k=" << k0 << "\n";
+}
+
+
+template <>
+void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int outer_step)
+{
+    ModuleBase::TITLE("module_deltaspin", "run_dassp_pw_inner");
+
+    // Branch: only the double-precision CPU complex PW spinor path is
+    // supported by the dense ensemble algebra. Unsupported layouts fall back
+    // to the legacy BFGS lambda loop (never silently skip the constraint).
+    const bool spinor4 = (this->nspin_ == 4 && this->npol_ == 2);
+    const bool collinear2 = (this->nspin_ == 2 && this->npol_ == 1);
+    if (!(spinor4 || collinear2)
+        || PARAM.inp.basis_type != "pw"
+        || PARAM.inp.device != "cpu"
+        || this->psi == nullptr || this->p_hamilt == nullptr
+        || this->pelec == nullptr || this->pelec->klist == nullptr)
+    {
+        GlobalV::ofs_running
+            << "[dassp-pw-ensemble] unsupported layout (nspin=" << this->nspin_
+            << " npol=" << this->npol_
+            << " basis=" << PARAM.inp.basis_type
+            << " device=" << PARAM.inp.device
+            << ") -> falling back to BFGS\n";
+        this->run_lambda_loop(outer_step);
+        return;
+    }
+
+    auto* psi_t = static_cast<psi::Psi<std::complex<double>>*>(this->psi);
+    auto* ht = static_cast<hamilt::Hamilt<std::complex<double>>*>(this->p_hamilt);
+    auto* onsite_p = projectors::OnsiteProjector<double, base_device::DEVICE_CPU>::get_instance();
+    if (onsite_p == nullptr)
+    {
+        GlobalV::ofs_running
+            << "[dassp-pw-ensemble] missing OnsiteProjector -> falling back to BFGS\n";
+        this->run_lambda_loop(outer_step);
+        return;
+    }
+
+    const int nbands = psi_t->get_nbands();
+    const int nk = psi_t->get_nk();
+    const int nat = this->get_nat();
+    const int nkb = onsite_p->get_tot_nproj();
+    const int* nh_iat = &onsite_p->get_nh(0);
+    if (nbands <= 0 || nk <= 0 || nat <= 0 || nkb <= 0
+        || static_cast<int>(this->constrain_.size()) != nat
+        || static_cast<int>(this->target_mag_.size()) != nat)
+    {
+        GlobalV::ofs_running
+            << "[dassp-pw-ensemble] invalid dimensions nbands=" << nbands
+            << " nk=" << nk << " nat=" << nat << " nkb=" << nkb
+            << " constrain=" << this->constrain_.size()
+            << " target=" << this->target_mag_.size()
+            << " -> falling back to BFGS\n";
+        this->run_lambda_loop(outer_step);
+        return;
+    }
+
+    // Keep an internal fixed orthonormal PW subspace basis across ensemble
+    // outer steps: the split/dual state (Y, Lambda, Anderson history) lives in
+    // this basis and must not rotate when physical psi/wg are written back.
+    static psi::Psi<std::complex<double>> fixed_psi;
+    static std::vector<dspin_zvec> Dfixed;
+    if (outer_step == 1)
+    {
+        fixed_psi = *psi_t;
+        Dfixed.clear();
+    }
+    if (fixed_psi.get_nk() != nk || fixed_psi.get_nbands() < nbands)
+    {
+        fixed_psi = *psi_t;
+        Dfixed.clear();
+    }
+
+
+    // Branch: collinear PW (nspin=2, npol=1). Pair spin-up/down k channels
+    // into one block-diagonal spinor subspace so the same ensemble solver
+    // handles total electron count and z-moment constraints.
+    if (collinear2)
+    {
+        this->penalty_.assign(nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+        this->lambda_.assign(nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+
+        // Pair each spin-up k with the spin-down k carrying the same k vector.
+        std::vector<int> up_idx, dn_idx;
+        for (int ik = 0; ik < nk; ++ik)
+        {
+            if (this->get_spin_sign(ik) > 0) up_idx.push_back(ik);
+            else dn_idx.push_back(ik);
+        }
+        if (up_idx.size() != dn_idx.size() || up_idx.empty())
+        {
+            GlobalV::ofs_running
+                << "[dassp-pw-ensemble] cannot pair spin channels -> falling back to BFGS\n";
+            this->run_lambda_loop(outer_step);
+            return;
+        }
+        const int npair = static_cast<int>(up_idx.size());
+        std::vector<int> up_match(npair, -1);
+        std::vector<bool> used_dn(npair, false);
+        for (int iu = 0; iu < npair; ++iu)
+        {
+            const auto& ku = this->kv_.kvec_d[up_idx[iu]];
+            int best = -1;
+            double bestd = 1e30;
+            for (int id = 0; id < npair; ++id)
+            {
+                if (used_dn[id]) continue;
+                const auto& kd = this->kv_.kvec_d[dn_idx[id]];
+                const double ddx = ku.x - kd.x, ddy = ku.y - kd.y, ddz = ku.z - kd.z;
+                const double dd = ddx*ddx + ddy*ddy + ddz*ddz;
+                if (dd < bestd) { bestd = dd; best = id; }
+            }
+            if (best < 0) { this->run_lambda_loop(outer_step); return; }
+            up_match[iu] = best;
+            used_dn[best] = true;
+        }
+
+        std::vector<std::pair<int, int>> zcomps;
+        for (int iat = 0; iat < nat; ++iat)
+        {
+            if (this->constrain_[iat].z != 0)
+                zcomps.push_back(std::make_pair(iat, 2));
+        }
+        if (zcomps.empty())
+        {
+            this->run_lambda_loop(outer_step);
+            return;
+        }
+        const int mcon2 = static_cast<int>(zcomps.size());
+        const int nbands_out = nbands;
+        int nsub = nbands_out;
+        if (const char* e = std::getenv("ENS_PW_SUB"))
+        {
+            const int v = std::atoi(e);
+            if (v > nsub) nsub = v;
+        }
+        // Optional internal PW subspace expansion by low-energy plane-wave
+        // complement vectors orthogonalized to the current KS subspace.
+        if (outer_step == 1 && nsub > nbands_out
+            && fixed_psi.get_nbands() != nsub)
+        {
+            static std::vector<int> ngk_store;
+            ngk_store.assign(nk, 0);
+            for (int ik = 0; ik < nk; ++ik) ngk_store[ik] = (this->pw_wfc_ != nullptr)
+                ? this->pw_wfc_->npwk[ik] : fixed_psi.get_ngk(ik);
+            const std::vector<int>& ngkvec = ngk_store;
+            psi::Psi<std::complex<double>> expanded(nk, nsub, fixed_psi.get_nbasis(),
+                                                    ngk_store, fixed_psi.get_k_first());
+            std::mt19937 rng(12345);
+            std::normal_distribution<double> nd(0.0, 1.0);
+            for (int ik = 0; ik < nk; ++ik)
+            {
+                fixed_psi.fix_k(ik);
+                expanded.fix_k(ik);
+                const int dmax = fixed_psi.get_nbasis();
+                const int ng = ngkvec[ik];
+                std::complex<double>* dstp = expanded.get_pointer();
+                const std::complex<double>* srcp = fixed_psi.get_pointer();
+                for (int ib = 0; ib < nbands_out; ++ib)
+                    for (int ig = 0; ig < dmax; ++ig)
+                        dstp[static_cast<size_t>(ib) * dmax + ig]
+                            = srcp[static_cast<size_t>(ib) * dmax + ig];
+                std::vector<int> order(ng);
+                for (int ig = 0; ig < ng; ++ig) order[ig] = ig;
+                const double* gk2tab = (this->pw_wfc_ != nullptr)
+                    ? this->pw_wfc_->get_gk2_data<double>() : nullptr;
+                if (gk2tab != nullptr && this->pw_wfc_->npwk_max > 0)
+                {
+                    const double* gk2k = gk2tab + static_cast<size_t>(ik)
+                        * this->pw_wfc_->npwk_max;
+                    std::sort(order.begin(), order.end(),
+                              [&](int a, int b) { return gk2k[a] < gk2k[b]; });
+                }
+                int pos = 0;
+                for (int ib = nbands_out; ib < nsub; ++ib)
+                {
+                    bool placed = false;
+                    while (pos < ng && !placed)
+                    {
+                        const int cand = order[pos++];
+                        for (int ig = 0; ig < dmax; ++ig) dstp[ib*dmax+ig] = 0.0;
+                        dstp[ib*dmax+cand] = 1.0;
+                        for (int pass = 0; pass < 2; ++pass)
+                        {
+                            for (int jb = 0; jb < ib; ++jb)
+                            {
+                                std::complex<double> ov(0.0, 0.0);
+                                for (int ig = 0; ig < dmax; ++ig)
+                                    ov += std::conj(dstp[jb*dmax+ig]) * dstp[ib*dmax+ig];
+                                for (int ig = 0; ig < dmax; ++ig)
+                                    dstp[ib*dmax+ig] -= ov * dstp[jb*dmax+ig];
+                            }
+                        }
+                        double norm2 = 0.0;
+                        for (int ig = 0; ig < dmax; ++ig)
+                            norm2 += std::norm(dstp[ib*dmax+ig]);
+                        if (norm2 > 1e-10)
+                        {
+                            const double inv = 1.0 / std::sqrt(norm2);
+                            for (int ig = 0; ig < dmax; ++ig)
+                                dstp[ib*dmax+ig] *= inv;
+                            placed = true;
+                        }
+                    }
+                    if (!placed)
+                    {
+                        for (int ig = 0; ig < dmax; ++ig) dstp[ib*dmax+ig] = 0.0;
+                        for (int ig = 0; ig < ng; ++ig)
+                            dstp[ib*dmax+ig] = std::complex<double>(nd(rng), nd(rng));
+                        for (int jb = 0; jb < ib; ++jb)
+                        {
+                            std::complex<double> ov(0.0, 0.0);
+                            for (int ig = 0; ig < dmax; ++ig)
+                                ov += std::conj(dstp[jb*dmax+ig]) * dstp[ib*dmax+ig];
+                            for (int ig = 0; ig < dmax; ++ig)
+                                dstp[ib*dmax+ig] -= ov * dstp[jb*dmax+ig];
+                        }
+                        double norm2 = 0.0;
+                        for (int ig = 0; ig < dmax; ++ig)
+                            norm2 += std::norm(dstp[ib*dmax+ig]);
+                        const double inv = 1.0 / std::sqrt(std::max(1e-30, norm2));
+                        for (int ig = 0; ig < dmax; ++ig)
+                            dstp[ib*dmax+ig] *= inv;
+                    }
+                }
+            }
+            fixed_psi = expanded;
+            GlobalV::ofs_running << "[dassp-pw-ensemble] nspin2 subspace expanded nsub="
+                                 << nsub << " (nbands=" << nbands_out << ")\n";
+        }
+        const int nloc = 2 * nsub;
+        std::vector<dspin_zvec> Hp(npair), Yp(npair);
+        std::vector<std::vector<dspin_zvec>> Wp(
+            npair, std::vector<dspin_zvec>(mcon2));
+        std::vector<double> wpair(npair, 1.0);
+        const int size_becp1 = nsub * nkb;
+        this->zero_Mi();
+
+        for (int p = 0; p < npair; ++p)
+        {
+            const int iku = up_idx[p];
+            const int ikd = dn_idx[up_match[p]];
+            double wu = (iku < static_cast<int>(this->kv_.wk.size())) ? this->kv_.wk[iku] : 1.0;
+            double wd = (ikd < static_cast<int>(this->kv_.wk.size())) ? this->kv_.wk[ikd] : 1.0;
+            if (!(wu > 1e-12)) wu = 1.0;
+            if (!(wd > 1e-12)) wd = 1.0;
+            if (std::abs(wu - wd) > 1e-8)
+            {
+                GlobalV::ofs_running
+                    << "[dassp-pw-ensemble] spin k weights differ (" << wu << "," << wd
+                    << ") -> falling back to BFGS\n";
+                this->run_lambda_loop(outer_step);
+                return;
+            }
+            wpair[p] = wu;
+
+            std::vector<std::vector<std::complex<double>>> becp(2);
+            std::vector<dspin_zvec> hsub(2), ssub(2);
+            const int ks[2] = {iku, ikd};
+            for (int is = 0; is < 2; ++is)
+            {
+                fixed_psi.fix_k(ks[is]);
+                ht->updateHk(ks[is]);
+                hsub[is].assign(static_cast<size_t>(nsub) * nsub, 0.0);
+                ssub[is].assign(static_cast<size_t>(nsub) * nsub, 0.0);
+                hsolver::DiagoIterAssist<std::complex<double>>::cal_hs_subspace(
+                    ht, fixed_psi, hsub[is].data(), ssub[is].data());
+                const auto* becp_ptr = onsite_p->get_becp();
+                becp[is].assign(size_becp1, 0.0);
+                if (becp_ptr != nullptr)
+                    std::copy(becp_ptr, becp_ptr + size_becp1, becp[is].begin());
+                dspin_hsym_flat(hsub[is], nsub);
+            }
+
+            Hp[p].assign(static_cast<size_t>(nloc) * nloc, 0.0);
+            for (int i = 0; i < nsub; ++i)
+                for (int j = 0; j < nsub; ++j)
+                {
+                    Hp[p][static_cast<size_t>(i) + static_cast<size_t>(j) * nloc]
+                        = hsub[0][static_cast<size_t>(i) + static_cast<size_t>(j) * nsub];
+                    Hp[p][static_cast<size_t>(nsub + i) + static_cast<size_t>(nsub + j) * nloc]
+                        = hsub[1][static_cast<size_t>(i) + static_cast<size_t>(j) * nsub];
+                }
+            dspin_hsym_flat(Hp[p], nloc);
+
+            for (int a = 0; a < mcon2; ++a)
+            {
+                std::vector<ModuleBase::Vector3<double>> unit(
+                    nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+                unit[zcomps[a].first].z = 1.0;
+                std::vector<dspin_zvec> hpart(2);
+                for (int is = 0; is < 2; ++is)
+                {
+                    hpart[is].assign(static_cast<size_t>(nsub) * nsub, 0.0);
+                    this->calculate_delta_hcc(hpart[is].data(), becp[is].data(), unit.data(),
+                                              nsub, nkb, nh_iat, ks[is], false);
+                    dspin_hsym_flat(hpart[is], nsub);
+                }
+                Wp[p][a].assign(static_cast<size_t>(nloc) * nloc, 0.0);
+                for (int i = 0; i < nsub; ++i)
+                    for (int j = 0; j < nsub; ++j)
+                    {
+                        Wp[p][a][static_cast<size_t>(i) + static_cast<size_t>(j) * nloc]
+                            = hpart[0][static_cast<size_t>(i) + static_cast<size_t>(j) * nsub];
+                        Wp[p][a][static_cast<size_t>(nsub + i) + static_cast<size_t>(nsub + j) * nloc]
+                            = hpart[1][static_cast<size_t>(i) + static_cast<size_t>(j) * nsub];
+                    }
+                dspin_hsym_flat(Wp[p][a], nloc);
+            }
+
+            if (outer_step == 1 || static_cast<int>(Dfixed.size()) <= p)
+            {
+                Yp[p].assign(static_cast<size_t>(nloc) * nloc, 0.0);
+                for (int i = 0; i < nbands_out; ++i)
+                {
+                    double fu = std::min(1.0, std::max(0.0, this->pelec->wg(iku, i) / wpair[p]));
+                    double fd = std::min(1.0, std::max(0.0, this->pelec->wg(ikd, i) / wpair[p]));
+                    Yp[p][static_cast<size_t>(i) + static_cast<size_t>(i) * nloc]
+                        = std::complex<double>(fu, 0.0);
+                    Yp[p][static_cast<size_t>(nsub + i)
+                        + static_cast<size_t>(nsub + i) * nloc]
+                        = std::complex<double>(fd, 0.0);
+                }
+            }
+            else
+            {
+                Yp[p] = Dfixed[p];
+            }
+        }
+
+        ensfe::Real b2;
+        for (const auto& c : zcomps) b2.push_back(this->target_mag_[c.first].z);
+        ensfe::Real axis2(3, 0.0);
+        for (int p = 0; p < npair; ++p)
+        {
+            for (auto& z : Hp[p]) z *= wpair[p];
+            for (int a = 0; a < mcon2; ++a)
+                for (auto& z : Wp[p][a]) z *= wpair[p];
+        }
+        this->zero_Mi();
+        const auto mib = ensfe::moments(Yp, Wp);
+        ensfe::Real mi2 = mib;
+        for (int a = 0; a < mcon2; ++a)
+            this->Mi_[zcomps[a].first].z = mi2[a];
+        double nelec_eff = 0.0;
+        for (int p = 0; p < npair; ++p)
+            for (int i = 0; i < nloc; ++i)
+                nelec_eff += wpair[p] * std::real(
+                    Yp[p][static_cast<size_t>(i) + static_cast<size_t>(i) * nloc]);
+
+        static ensfe::Solver solver2;
+        solver2.advance(outer_step, Yp, Hp, Wp, b2, wpair, nloc,
+                        nelec_eff, PARAM.inp.smearing_sigma,
+                        Occupy::gaussian_type, this->get_drho(), mi2, axis2);
+        Dfixed = Yp;
+        this->pelec->f_en.eband = ensfe::dot(Hp, Yp, wpair);
+        this->pelec->f_en.demet = solver2.demet;
+
+        auto* pelec_pw2 = reinterpret_cast<elecstate::ElecStatePW<std::complex<double>,
+            base_device::DEVICE_CPU>*>(this->pelec);
+        const std::complex<double> one2(1.0, 0.0), zero2(0.0, 0.0);
+        for (int p = 0; p < npair; ++p)
+        {
+            const int iku = up_idx[p];
+            const int ikd = dn_idx[up_match[p]];
+            const int ks[2] = {iku, ikd};
+            for (int is = 0; is < 2; ++is)
+            {
+                const int off = is * nsub;
+                dspin_zvec Dblock(static_cast<size_t>(nsub) * nsub, 0.0);
+                for (int i = 0; i < nsub; ++i)
+                    for (int j = 0; j < nsub; ++j)
+                        Dblock[static_cast<size_t>(i) + static_cast<size_t>(j) * nsub]
+                            = Yp[p][static_cast<size_t>(off + i) + static_cast<size_t>(off + j) * nloc];
+                dspin_hsym_flat(Dblock, nsub);
+                std::vector<double> evals;
+                dspin_zvec C;
+                dspin_diag_hermitian_flat(Dblock, evals, C, nsub);
+                // Keep the nbands_out largest occupations/eigenvectors for the
+                // actual PW wavefunction storage (tails beyond that are tiny).
+                dspin_zvec Csel(static_cast<size_t>(nsub) * nbands_out, 0.0);
+                for (int ib = 0; ib < nbands_out; ++ib)
+                {
+                    const int src_col = nsub - nbands_out + ib;
+                    for (int ir = 0; ir < nsub; ++ir)
+                        Csel[static_cast<size_t>(ir) + static_cast<size_t>(ib) * nsub]
+                            = C[static_cast<size_t>(ir) + static_cast<size_t>(src_col) * nsub];
+                }
+
+                fixed_psi.fix_k(ks[is]);
+                psi_t->fix_k(ks[is]);
+                const int dmin = fixed_psi.get_current_ngk();
+                const int dmax = fixed_psi.get_nbasis();
+                const int dmax_out = psi_t->get_nbasis();
+                dspin_zvec newpsi(static_cast<size_t>(dmin) * nbands_out, 0.0);
+                BlasConnector::gemm_cm('N', 'N', dmin, nbands_out, nsub,
+                                       one2, fixed_psi.get_pointer(), dmax,
+                                       Csel.data(), nsub, zero2, newpsi.data(), dmin);
+                for (int ib = 0; ib < nbands_out; ++ib)
+                {
+                    std::complex<double>* dst = psi_t->get_pointer()
+                        + static_cast<size_t>(ib) * dmax_out;
+                    const std::complex<double>* src = newpsi.data()
+                        + static_cast<size_t>(ib) * dmin;
+                    for (int ig = 0; ig < dmin; ++ig) dst[ig] = src[ig];
+                    const double f = std::min(1.0, std::max(0.0, evals[nsub - nbands_out + ib]));
+                    this->pelec->wg(ks[is], ib) = wpair[p] * f;
+                }
+            }
+        }
+
+        this->zero_Mi();
+        const auto mnew = ensfe::moments(Yp, Wp);
+        for (int a = 0; a < mcon2; ++a)
+            this->Mi_[zcomps[a].first].z = mnew[a];
+        mi2.clear();
+        for (const auto& c : zcomps) mi2.push_back(this->Mi_[c.first].z);
+        this->last_dassp_qres_ = ensfe::error(mi2, b2);
+        pelec_pw2->psiToRho(*psi_t);
+        return;
+    }
+
+    // Flattened constraint list: one entry per constrained atom component
+    // (0=x, 1=y, 2=z), matching the LCAO ensemble convention.
+    std::vector<std::pair<int, int>> comps;
+    for (int iat = 0; iat < nat; ++iat)
+    {
+        for (int ic = 0; ic < 3; ++ic)
+        {
+            // Branch: only active constraint components are included.
+            if (this->constrain_[iat][ic] != 0)
+            {
+                comps.push_back(std::make_pair(iat, ic));
+            }
+        }
+    }
+    if (comps.empty())
+    {
+        this->run_lambda_loop(outer_step);
+        return;
+    }
+    const int mcon = static_cast<int>(comps.size());
+    const int nbands_out = nbands;
+    int nsub = nbands_out;
+    if (const char* e = std::getenv("ENS_PW_SUB"))
+    {
+        const int v = std::atoi(e);
+        if (v > nsub) nsub = v;
+    }
+    if (outer_step == 1 && nsub > nbands_out
+        && fixed_psi.get_nbands() != nsub)
+    {
+        static std::vector<int> ngk_store;
+        ngk_store.assign(nk, 0);
+        for (int ik = 0; ik < nk; ++ik) ngk_store[ik] = (this->pw_wfc_ != nullptr)
+            ? this->pw_wfc_->npwk[ik] : fixed_psi.get_ngk(ik);
+        const int dmax0 = fixed_psi.get_nbasis();
+        psi::Psi<std::complex<double>> expanded(nk, nsub, dmax0,
+                                                ngk_store, fixed_psi.get_k_first());
+        std::mt19937 rng(54321);
+        std::normal_distribution<double> nd(0.0, 1.0);
+        for (int ik = 0; ik < nk; ++ik)
+        {
+            fixed_psi.fix_k(ik);
+            expanded.fix_k(ik);
+            const int dmax = fixed_psi.get_nbasis();
+            const int npwx = std::max(1, dmax / 2);
+            const int ng = ngk_store[ik];
+            std::complex<double>* dstp = expanded.get_pointer();
+            const std::complex<double>* srcp = fixed_psi.get_pointer();
+            for (int ib = 0; ib < nbands_out; ++ib)
+                for (int ig = 0; ig < dmax; ++ig)
+                    dstp[static_cast<size_t>(ib) * dmax + ig]
+                        = srcp[static_cast<size_t>(ib) * dmax + ig];
+            std::vector<int> order(ng);
+            for (int ig = 0; ig < ng; ++ig) order[ig] = ig;
+            const double* gk2tab = (this->pw_wfc_ != nullptr)
+                ? this->pw_wfc_->get_gk2_data<double>() : nullptr;
+            if (gk2tab != nullptr && this->pw_wfc_->npwk_max > 0)
+            {
+                const double* gk2k = gk2tab + static_cast<size_t>(ik)
+                    * this->pw_wfc_->npwk_max;
+                std::sort(order.begin(), order.end(),
+                          [&](int a, int b) { return gk2k[a] < gk2k[b]; });
+            }
+            int ib = nbands_out;
+            for (int pos = 0; pos < ng && ib < nsub; ++pos)
+            {
+                for (int spin = 0; spin < 2 && ib < nsub; ++spin)
+                {
+                    bool placed = false;
+                    for (int trial = 0; trial < 2 && !placed; ++trial)
+                    {
+                        for (int ig = 0; ig < dmax; ++ig) dstp[ib*dmax+ig] = 0.0;
+                        if (trial == 0)
+                            dstp[ib*dmax + spin*npwx + order[pos]] = 1.0;
+                        else
+                            for (int ig = 0; ig < ng; ++ig)
+                                dstp[ib*dmax + spin*npwx + ig]
+                                    = std::complex<double>(nd(rng), nd(rng));
+                        for (int pass = 0; pass < 2; ++pass)
+                        {
+                            for (int jb = 0; jb < ib; ++jb)
+                            {
+                                std::complex<double> ov(0.0, 0.0);
+                                for (int ig = 0; ig < dmax; ++ig)
+                                    ov += std::conj(dstp[jb*dmax+ig])
+                                        * dstp[ib*dmax+ig];
+                                for (int ig = 0; ig < dmax; ++ig)
+                                    dstp[ib*dmax+ig] -= ov * dstp[jb*dmax+ig];
+                            }
+                        }
+                        double norm2 = 0.0;
+                        for (int ig = 0; ig < dmax; ++ig)
+                            norm2 += std::norm(dstp[ib*dmax+ig]);
+                        if (norm2 > 1e-10)
+                        {
+                            const double inv = 1.0 / std::sqrt(norm2);
+                            for (int ig = 0; ig < dmax; ++ig)
+                                dstp[ib*dmax+ig] *= inv;
+                            placed = true;
+                        }
+                    }
+                    if (placed) ++ib;
+                }
+            }
+            while (ib < nsub)
+            {
+                for (int ig = 0; ig < dmax; ++ig) dstp[ib*dmax+ig] = 0.0;
+                for (int spin = 0; spin < 2; ++spin)
+                    for (int ig = 0; ig < ng; ++ig)
+                        dstp[ib*dmax + spin*npwx + ig]
+                            = std::complex<double>(nd(rng), nd(rng));
+                for (int jb = 0; jb < ib; ++jb)
+                {
+                    std::complex<double> ov(0.0, 0.0);
+                    for (int ig = 0; ig < dmax; ++ig)
+                        ov += std::conj(dstp[jb*dmax+ig]) * dstp[ib*dmax+ig];
+                    for (int ig = 0; ig < dmax; ++ig)
+                        dstp[ib*dmax+ig] -= ov * dstp[jb*dmax+ig];
+                }
+                double norm2 = 0.0;
+                for (int ig = 0; ig < dmax; ++ig)
+                    norm2 += std::norm(dstp[ib*dmax+ig]);
+                const double inv = 1.0 / std::sqrt(std::max(1e-30, norm2));
+                for (int ig = 0; ig < dmax; ++ig) dstp[ib*dmax+ig] *= inv;
+                ++ib;
+            }
+        }
+        fixed_psi = expanded;
+        GlobalV::ofs_running << "[dassp-pw-ensemble] nspin4 subspace expanded nsub="
+                             << nsub << " (nbands=" << nbands_out << ")\\n";
+    }
+
+    // The ensemble spectral problem uses the pure Kohn-Sham H(D); constraints
+    // are handled by the split/dual variables, so reset DeltaSpin lambda here.
+    this->penalty_.assign(nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+    this->lambda_.assign(nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+
+    std::vector<dspin_zvec> Hk(nk), Yk(nk);
+    std::vector<std::vector<dspin_zvec>> Wk(nk, std::vector<dspin_zvec>(mcon));
+    std::vector<std::vector<std::complex<double>>> becp_save(nk);
+    std::vector<double> wks(nk, 1.0);
+    const int size_becp = nsub * nkb * 2;
+
+    this->zero_Mi();
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        fixed_psi.fix_k(ik);
+        double wk = 1.0;
+        if (ik < static_cast<int>(this->kv_.wk.size()) && this->kv_.wk[ik] > 1e-12)
+        {
+            wk = this->kv_.wk[ik];
+        }
+        wks[ik] = wk;
+
+        ht->updateHk(ik);
+        std::vector<std::complex<double>> hcc(
+            static_cast<size_t>(nsub) * nsub, std::complex<double>(0.0, 0.0));
+        std::vector<std::complex<double>> scc(
+            static_cast<size_t>(nsub) * nsub, std::complex<double>(0.0, 0.0));
+        hsolver::DiagoIterAssist<std::complex<double>>::cal_hs_subspace(
+            ht, fixed_psi, hcc.data(), scc.data());
+
+        // The hPsi call above refreshed OnsiteProjector's becp for this k and
+        // current psi. Copy it because the next k overwrites the shared buffer.
+        const auto* becp_ptr = onsite_p->get_becp();
+        becp_save[ik].assign(size_becp, std::complex<double>(0.0, 0.0));
+        if (becp_ptr != nullptr)
+        {
+            std::copy(becp_ptr, becp_ptr + size_becp, becp_save[ik].begin());
+        }
+
+        // Subspace H in the orthonormal psi basis (S_psi = I for PW).
+        Hk[ik] = hcc;
+        dspin_hsym_flat(Hk[ik], nsub);
+
+        // Density matrix D_k in the fixed PW subspace basis. First call builds
+        // it from the KS occupations; later calls reuse the previous physical D.
+        if (outer_step == 1 || static_cast<int>(Dfixed.size()) <= ik)
+        {
+            Yk[ik].assign(static_cast<size_t>(nsub) * nsub,
+                          std::complex<double>(0.0, 0.0));
+            for (int ib = 0; ib < nbands_out; ++ib)
+            {
+                double f = this->pelec->wg(ik, ib) / wk;
+                f = std::min(1.0, std::max(0.0, f));
+                Yk[ik][static_cast<size_t>(ib) + static_cast<size_t>(ib) * nsub]
+                    = std::complex<double>(f, 0.0);
+            }
+        }
+        else
+        {
+            Yk[ik] = Dfixed[ik];
+        }
+
+        // Constraint operators W_a(k) = becp^H sigma_alpha(atom) becp in the
+        // same psi subspace. Reuse the established PW DeltaSpin convention.
+        for (int a = 0; a < mcon; ++a)
+        {
+            std::vector<std::complex<double>> htmp(
+                static_cast<size_t>(nsub) * nsub, std::complex<double>(0.0, 0.0));
+            std::vector<ModuleBase::Vector3<double>> unit(
+                nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+            unit[comps[a].first][comps[a].second] = 1.0;
+            this->calculate_delta_hcc(htmp.data(), becp_save[ik].data(), unit.data(),
+                                      nsub, nkb, nh_iat, ik, false);
+            Wk[ik][a] = htmp;
+            dspin_hsym_flat(Wk[ik][a], nsub);
+        }
+
+    }
+
+    ensfe::Real b;
+    for (const auto& c : comps)
+    {
+        b.push_back(this->target_mag_[c.first][c.second]);
+    }
+    // PW subspace basis is not AO-interleaved (2*orb+spin), so the LCAO
+    // collinearity restoration is invalid here; keep the axis empty.
+    ensfe::Real axis_dir(3, 0.0);
+
+    // Pass wk-weighted H and W (ensemble_scf divides H by wk internally,
+    // while moments use the weighted W). Yk is the unweighted subspace D_k.
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        for (auto& z : Hk[ik]) z *= wks[ik];
+        for (int a = 0; a < mcon; ++a)
+        {
+            for (auto& z : Wk[ik][a]) z *= wks[ik];
+        }
+    }
+
+    // Current moments before the spectral step, computed consistently from
+    // the same weighted constraint operators and subspace density matrix.
+    this->zero_Mi();
+    const auto mi_before = ensfe::moments(Yk, Wk);
+    ensfe::Real mi = mi_before;
+    for (int a = 0; a < mcon; ++a)
+    {
+        const int iat = comps[a].first;
+        const int ic = comps[a].second;
+        if (ic == 0) this->Mi_[iat].x = mi[a];
+        else if (ic == 1) this->Mi_[iat].y = mi[a];
+        else this->Mi_[iat].z = mi[a];
+    }
+
+    static ensfe::Solver solver;
+    solver.advance(outer_step, Yk, Hk, Wk, b, wks, nsub,
+                   PARAM.inp.nelec, PARAM.inp.smearing_sigma,
+                   Occupy::gaussian_type, this->get_drho(), mi, axis_dir);
+
+    Dfixed = Yk;
+    // Hk was divided by wk inside advance; it is now the unweighted pure KS
+    // subspace Hamiltonian. Compute the ensemble band energy from H and D.
+    this->pelec->f_en.eband = ensfe::dot(Hk, Yk, wks);
+    this->pelec->f_en.demet = solver.demet;
+
+    auto* pelec_pw = reinterpret_cast<elecstate::ElecStatePW<std::complex<double>,
+        base_device::DEVICE_CPU>*>(this->pelec);
+
+    const std::complex<double> one(1.0, 0.0);
+    const std::complex<double> zero(0.0, 0.0);
+    for (int ik = 0; ik < nk; ++ik)
+    {
+        // Diagonalize the new subspace density matrix to obtain an orthonormal
+        // orbital rotation and occupations for PW psi/wg write-back.
+        std::vector<double> evals;
+        dspin_zvec C;
+        dspin_diag_hermitian_flat(Yk[ik], evals, C, nsub);
+        dspin_zvec Csel(static_cast<size_t>(nsub) * nbands_out, 0.0);
+        for (int ib = 0; ib < nbands_out; ++ib)
+        {
+            const int src_col = nsub - nbands_out + ib;
+            for (int ir = 0; ir < nsub; ++ir)
+                Csel[static_cast<size_t>(ir) + static_cast<size_t>(ib) * nsub]
+                    = C[static_cast<size_t>(ir) + static_cast<size_t>(src_col) * nsub];
+        }
+
+        fixed_psi.fix_k(ik);
+        psi_t->fix_k(ik);
+        const int dmin = fixed_psi.get_current_ngk();
+        const int dmax = fixed_psi.get_nbasis();
+        const int dmax_out = psi_t->get_nbasis();
+        dspin_zvec newpsi(static_cast<size_t>(dmin) * nbands_out,
+                          std::complex<double>(0.0, 0.0));
+        BlasConnector::gemm_cm('N', 'N', dmin, nbands_out, nsub,
+                               one, fixed_psi.get_pointer(), dmax,
+                               Csel.data(), nsub, zero, newpsi.data(), dmin);
+        for (int ib = 0; ib < nbands_out; ++ib)
+        {
+            std::complex<double>* dst = psi_t->get_pointer() + static_cast<size_t>(ib) * dmax_out;
+            const std::complex<double>* src = newpsi.data() + static_cast<size_t>(ib) * dmin;
+            for (int ig = 0; ig < dmin; ++ig)
+            {
+                dst[ig] = src[ig];
+            }
+            double f = std::min(1.0, std::max(0.0, evals[nsub - nbands_out + ib]));
+            this->pelec->wg(ik, ib) = wks[ik] * f;
+        }
+        // Approximate band energies for output in the new orbital basis.
+        dspin_zvec HC(static_cast<size_t>(nsub) * nbands_out, 0.0);
+        BlasConnector::gemm_cm('N', 'N', nsub, nbands_out, nsub,
+                               one, Hk[ik].data(), nsub,
+                               Csel.data(), nsub, zero, HC.data(), nsub);
+        dspin_zvec Hnew(static_cast<size_t>(nbands_out) * nbands_out, 0.0);
+        BlasConnector::gemm_cm('C', 'N', nbands_out, nbands_out, nsub,
+                               one, Csel.data(), nsub,
+                               HC.data(), nsub, zero, Hnew.data(), nbands_out);
+        for (int ib = 0; ib < nbands_out; ++ib)
+        {
+            this->pelec->ekb(ik, ib) = std::real(
+                Hnew[static_cast<size_t>(ib) + static_cast<size_t>(ib) * nbands_out]);
+        }
+    }
+
+    // Update moments and residuals from the new physical density.
+    this->zero_Mi();
+    const auto moment = ensfe::moments(Yk, Wk);
+    for (int a = 0; a < mcon; ++a)
+    {
+        const int iat = comps[a].first;
+        const int ic = comps[a].second;
+        if (ic == 0) this->Mi_[iat].x = moment[a];
+        else if (ic == 1) this->Mi_[iat].y = moment[a];
+        else this->Mi_[iat].z = moment[a];
+    }
+    mi.clear();
+    for (const auto& c : comps) mi.push_back(this->Mi_[c.first][c.second]);
+    this->last_dassp_qres_ = ensfe::error(mi, b);
+
+    pelec_pw->psiToRho(*psi_t);
 }
 
 #endif // __LCAO

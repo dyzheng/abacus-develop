@@ -25,6 +25,20 @@ bool run_deltaspin_lambda_loop(const int iter,
         return true;
     }
 
+    if (std::getenv("ABA_ENSEMBLE") != nullptr && inp.sc_lambda_strategy == "dassp")
+    {
+        // Branch: PW ensemble single loop starts after the initial KS solve
+        // (iter=0 in the caller's 1-based SCF numbering has no psi yet).
+        if (iter >= 1)
+        {
+            sc.set_drho(drho);
+            sc.run_dassp_pw_inner(iter);
+            if (!sc.mag_converged()) { sc.set_mag_converged(true); }
+            return true;
+        }
+        return false;
+    }
+
     if (inp.sc_scf_thr_mode == "immediate")
     {
         // "immediate" mode: activate lambda loop from second SCF iteration.

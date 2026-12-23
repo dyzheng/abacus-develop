@@ -9413,3 +9413,80 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - 当前需要 Anderson 外推及共线轴保持。后续需测试横向自旋扰动和一般非共线目标，
   核对原生能带和力输出。在此之前限于单进程、固定离子 SCF 研究。
 - [试验方案、参数、实测数据与复现方法](2026-12-23-dassp-ensemble-fe2.md)
+
+## 2026-12-23 (S6.171): 拉取 ensemble 修复并分析旧错误、规划后续
+
+- 已拉取 `zdy/dassp` 新提交 `56477eb9e`（PR #20 ensemble Fe2）：
+  `8b0847deb` 单环密度分裂/变量占据、`5d5832a1a` 驻点/分裂残差收敛门控、
+  测试与 30 作业归档。
+- 根因分析：旧 dense-λ 在冻结 H 上解 λ、外层再混 rho/DMK，H 滞后且缺
+  联合驻点/分裂残差门控（`dmr_rho≈drho`、qres 达标但 drho 平台）；新
+  ensemble 每步谱步更新变量占据 `D`、重建 `H(D)`、更新 `(Y,Λ)`，且
+  `ensemble_certified` 要求 stationarity/split/Ne/roundtrip/DMK-DMR/axis/refill
+  全部通过后才允许 SCF 收敛。冻结谱对照虽 drho/Mi 小，但回填密度差 ~0.695、
+  磁矩差 0.16–0.28 μB；说明旧“只看 drho+Mi”会出现假收敛。
+- 注意：文档明确 dense-λ 已重算分数占据，失败不是单纯“漏分数占据”，而是
+  单环变量/残差/固定点结构；自旋轴保持/Anderson/ABB 对当前反平行共线无 SOC
+  Fe2 fixture 是成功条件；free 横向通道仍失败，范围限单进程固定几何。
+- 本机 offline 占据单测编译运行通过（max|df|1.22e-15, |dN|9.95e-14）。
+- 新增分析/计划文档 `docs/superpowers/specs/2026-12-23-dassp-ensemble-fix-analysis.md`：
+  修复因果链、旧/新对比、剩余风险与 Phase A–D 后续开发/测试计划（Linux 本机
+  重算/离线检查、输入/异常/非共线/横向测试、物理输出闭环、与 dense-λ/BFGS
+  与 MBIS 统一基准）。
+
+## 2026-12-23 (S6.172): 旧 DeltaSpin 可收敛 Fe2 与 FeO 约束 Fe 磁矩测试
+
+- 找到旧 BFGS DeltaSpin 可收敛 Fe2 基准：PW `12_PW_DS_S2_Z`（13 SCF 步/
+  7.0s/ETOT -6369.199483/Mi ±2.0000）、PW `constraint_s5_parity/fe2_bcc_ds`
+  （13 步/7.4s/ETOT -6369.985259/Mi ±3.800）、LCAO `24_LCAO_DS_S2_Z`
+  （28s OMP4 CONVERGED/ETOT -6773.088079/Mi ±2.0000；result.ref 有旧差异记录）。
+  新 ensemble 仅 LCAO nspin4，无法在这些 nspin2/PW 输入上直接比较；LCAO S4
+  标准 27/28/26 旧 BFGS 1e-6 下仍不收敛（smearing0.05 也不收敛）。
+- FeO PW+DFT+U（50 号体系）旧 DeltaSpin 约束 Fe2：matched 3.541076/-3.523158
+  26 SCF/10.1s/CONVERGED/ETOT -7652.391231/Fe2=3.54122；目标 2.0 111 SCF/
+  39.7s/CONVERGED/ETOT -7651.280584/Fe2=1.99970，Fe3 自由移至 -3.12753。
+  结论旧 DeltaSpin 在 FeO 约束 Fe 磁矩可收敛。
+- 新 ensemble 的 LCAO nspin4 FeO+DFT+U 适配试验在 iter2 报
+  `ensemble: nonfinite spectrum`，兼容性未解决；需后续调试/移植。
+- 结果追加到 `docs/superpowers/archive/dassp_convergence_2026-12-18/comparative_analysis.md`。
+
+## 2026-12-23 (S6.173): 修复 ensemble DFT+U/FeO 的 ENS_AXIS 零方向崩溃
+
+- 定位 `ensemble: nonfinite spectrum` 根因：`ENS_AXIS` 硬编码取
+  `target_mag_[0]`；FeO atom0 是未约束 O（target=0），归一化除零产生 NaN，
+  并非 DFT+U 哈密顿量本身。
+- 修复 `dassp_loop.cpp`：从首个非零 target 原子选择轴方向；`ensemble_scf.inc`
+  加 `normdir>1e-12` 守卫；移除 ENS_DEBUG。
+- 验证 FeO LCAO nspin4+DFT+U 不再 abort，可运行并写出 DFT+U 占据；80 步内
+  q_mi≈3.5e-2、kkt≈5.8e-2、split≈1.5e-2 尚未满足完整判据，需后续调参/调试。
+
+## 2026-12-23 (S6.174): 同体系 LCAO S4 Fe2（ecut100）旧BFGS vs ensemble 对比
+
+- 旧 DeltaSpin BFGS 在 LCAO S4 Fe2 ecutwfc=100、target±2、scf_thr1e-6 下
+  27 步收敛（32.8s OMP4，ETOT -6773.088078，Fe z ±1.99997）。
+- 新 ensemble 同输入（OMP1，β1/τ.45/cap.32/axis/Anderson22）300s/85 split
+  updates 未收敛（q_mi~4.5e-3、kkt~1.1e-2、split~6.8e-3，平台）；说明 ensemble
+  参数/初始化尚未跨输入稳健，不能仅凭 ecut20 的 28/26/27 成功断言普适优势。
+- 之前旧可收敛 Fe2 基准（PW 12/fe2_bcc_ds 13步；LCAO S2 24 ~28s；ecut100
+  27 27步）与 FeO PW旧DeltaSpin约束Fe磁矩（matched 26步/2.0目标111步）结果
+  已归档于 `comparative_analysis.md` §6。
+
+## 2026-12-23 (S6.175): 可收敛 Fe2 体系新旧方法精度/效率对比文档
+
+- 新增 `docs/superpowers/specs/2026-12-23-dassp-fe2-convergent-comparison.md`：
+  汇总旧 DeltaSpin 可收敛 Fe2（PW 12/fe2_bcc_ds、LCAO S2 24、LCAO S4 ecut100 27）
+  与新 ensemble（ecut20 28/26/27、ecut100 27 未收敛）的精度、步数、时间对比；
+  明确 ecut20 与旧BFGS 1e-4 控制组/阈值差异、nspin2/PW 不适用性、精度判据差异
+  以及 ecut100 新方法失败边界。
+
+## 2026-12-23 (S6.176): 新 ensemble 接入 PW 基组
+
+- `deltaspin_pw.cpp` 在 `ABA_ENSEMBLE=1 && sc_lambda_strategy=dassp` 时调用
+  `run_dassp_pw_inner`；`dassp_loop.cpp` 新增 nspin4/nspin2 PW 子空间 ensemble
+  路径（OnsiteProjector becp 构造 W，固定内部子空间 Dfixed，psi/wg/psiToRho 回写）。
+- `chgmixing.cpp` 的 ensemble 门控扩展到 PW nspin2/nspin4；新增可选
+  `ENS_PW_SUB=<N>` 低能平面波补空间扩展。
+- 测试：nspin4 PW Fe2 达到目标磁矩 ±2.00000（q≈2e-6, drho≈1e-14），但 ETOT
+  因固定子空间截断约 -6298 eV（旧 PW 约 -6369 eV）；nspin2 PW 默认 198 步
+  q≈3.3e-3 未过门，ENS_PW_SUB=150 时 ETOT≈-6367.9 eV。详见
+  `docs/superpowers/specs/2026-12-23-dassp-ensemble-pw-support.md`。

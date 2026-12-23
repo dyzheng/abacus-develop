@@ -645,8 +645,11 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
         // Branch: DASSP nspin=4 joint convergence gate. A converged density
         // residual alone is not sufficient when the latest fixed-H constraint
         // solve still violates sc_thr.
+        const bool ensemble_pw_applicable = std::getenv("ABA_ENSEMBLE") != nullptr
+            && PARAM.inp.basis_type == "pw" && (inp.nspin == 2 || inp.nspin == 4);
         if (conv_esolver && PARAM.inp.sc_mag_switch
-            && inp.sc_lambda_strategy == "dassp" && inp.nspin == 4)
+            && inp.sc_lambda_strategy == "dassp"
+            && (inp.nspin == 4 || ensemble_pw_applicable))
         {
             spinconstrain::SpinConstrain<std::complex<double>>& sc_gate
                 = spinconstrain::SpinConstrain<std::complex<double>>::getScInstance();
