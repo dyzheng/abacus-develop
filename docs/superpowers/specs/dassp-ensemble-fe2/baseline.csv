@@ -1,0 +1,17 @@
+case,method,mixing,threads,scf_steps,etot_eV,last_drho,qres_max,converged
+27_Z,BFGS,default,1,100,-6777.700924,8.19e-4,,false
+28_XY,BFGS,default,1,100,-6777.701025,2.53e-4,,false
+26_XYZ,BFGS,default,1,100,-6777.701376,3.46e-4,,false
+27_Z,dense_lambda,default,1,100,-6777.701264,8.67e-4,9.47e-5,false
+28_XY,dense_lambda,default,1,100,-6777.700921,1.04e-3,9.50e-5,false
+26_XYZ,dense_lambda,default,1,100,-6777.701378,3.19e-4,9.96e-5,false
+27_Z,BFGS,default,4,100,-6777.700980,2.25e-3,,false
+28_XY,BFGS,default,4,100,-6777.701044,2.34e-4,,false
+26_XYZ,BFGS,default,4,100,-6777.701370,1.59e-4,,false
+27_Z,dense_lambda,default,4,100,-6777.701196,7.81e-4,9.47e-5,false
+28_XY,dense_lambda,default,4,100,-6777.698475,3.97e-3,9.97e-5,false
+26_XYZ,dense_lambda,default,4,100,-6777.701377,2.65e-4,9.70e-5,false
+27_Z,dense_lambda,pulay_0.2_n16_kerker0_safeguard0,1,60,-6777.701053,7.81e-7,9.65e-5,true
+27_Z,dense_lambda,pulay_0.2_n16_kerker1_safeguard1,4,100,-6777.701030,1.60e-5,9.94e-5,false
+28_XY,dense_lambda,pulay_0.2_n16_kerker1_safeguard1,4,100,-6777.701021,1.91e-5,9.97e-5,false
+26_XYZ,dense_lambda,pulay_0.2_n16_kerker1_safeguard1,4,100,-6777.701376,6.80e-5,9.94e-5,false
