@@ -1,3 +1,4 @@
+#include "source_lcao/module_deltaspin/ensemble_gate.h"
 #include "source_estate/module_charge/chgmixing.h"
 #include "source_estate/update_pot.h"
 #include "source_lcao/module_dftu/dftu.h"
@@ -649,7 +650,9 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
         {
             spinconstrain::SpinConstrain<std::complex<double>>& sc_gate
                 = spinconstrain::SpinConstrain<std::complex<double>>::getScInstance();
-            if (sc_gate.get_last_dassp_qres() >= inp.sc_thr)
+            // Require a completed occupation, KKT and alignment audit before accepting the frame.
+            if ((std::getenv("ABA_ENSEMBLE") && !ensemble_certified())
+                || sc_gate.get_last_dassp_qres() >= inp.sc_thr)
             {
                 conv_esolver = false;
                 GlobalV::ofs_running
