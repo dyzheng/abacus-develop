@@ -1,4 +1,8 @@
 #include "spin_constrain.h"
+#include "ensemble_occupation.h"
+#include "ensemble_gate.h"
+#include <fstream>
+#include <iomanip>
 
 #include "source_base/tool_title.h"
 #include "source_base/global_variable.h"
@@ -378,6 +382,8 @@ void dspin_metric_apply_s_basis_flat(const dspin_zvec& X,
 }
 
 } // namespace
+
+#include "ensemble_scf.inc"
 
 // Forward declaration of the complex<double> specialization so calls from the
 // run_dassp_loop specialization below resolve to the explicit definition later
@@ -1641,6 +1647,8 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_lcao_inner(in
         Yk[ik] = Yt;
         Lk[ik].assign(static_cast<size_t>(nloc) * nloc, dspin_zc(0.0, 0.0));
 
+        // The ensemble spectral step does not use a frozen chi0 metric.
+        if (std::getenv("ABA_ENSEMBLE")) continue;
         // Fixed-H orthonormal eigenbasis for the cached chi0 metric.
         dspin_diag_hermitian_flat(Hk[ik], evhk[ik], Xhk[ik], nloc);
         // Reference occupations f_i = [X^H D X]_ii for the linearized metric.
@@ -1705,6 +1713,39 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_lcao_inner(in
             occw[ik][ib] = this->pelec->wg(ik, ib) / wk;
         }
         std::sort(occw[ik].begin(), occw[ik].end());
+    }
+
+    // Dedicated full-space spinor experiment. One fixed-ion case per process.
+    if (std::getenv("ABA_ENSEMBLE"))
+    {
+        static ensfe::Solver solver;
+        ensfe::Real b,mi;
+        for (auto c:comps) {
+            b.push_back(this->target_mag_[c.first][c.second]);
+            mi.push_back(this->Mi_[c.first][c.second]);
+        }
+        solver.advance(outer_step,Yk,Hk,Wk,b,wks,nloc,PARAM.inp.nelec,
+                       PARAM.inp.smearing_sigma,Occupy::gaussian_type,this->get_drho(),mi,{this->target_mag_[0].x,this->target_mag_[0].y,this->target_mag_[0].z});
+        // Only the initial KS step uses the native band arrays. Rebuild the
+        // band contraction and generalized entropy directly from the full D.
+        this->pelec->f_en.eband=ensfe::dot(Hk,Yk,wks);
+        this->pelec->f_en.demet=solver.demet;
+        for (int ik=0;ik<nk;++ik)
+        {
+            dspin_zvec t,ao;
+            dspin_gemm_cm('C','N',Linvk[ik],Yk[ik],t,nloc);
+            dspin_gemm_cm('N','N',t,Linvk[ik],ao,nloc);
+            dspin_hsym_flat(ao,nloc);
+            auto* dmk=this->dm_->get_DMK_pointer(ik);
+            for (int j=0;j<nloc;++j)
+                for (int i=0;i<nloc;++i) dmk[i+j*nloc]=wks[ik]*ao[j+i*nloc];
+        }
+        this->dm_->cal_DMR();
+        this->cal_mi_lcao(0);
+        mi.clear();
+        for (auto c:comps) mi.push_back(this->Mi_[c.first][c.second]);
+        this->last_dassp_qres_=ensfe::error(mi,b);
+        return;
     }
 
     // Physical electron number under the wk-rescaled density: N_e = sum_k wk Tr(Dtilde_k).
