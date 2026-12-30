@@ -2,6 +2,7 @@
 #include "source_lcao/module_deltaspin/spin_constrain.h"
 #include "source_estate/module_charge/charge_mixing.h"
 #include "source_io/module_parameter/parameter.h"
+#include <type_traits>
 
 namespace pw
 {
@@ -18,6 +19,33 @@ bool run_deltaspin_lambda_loop_impl(const int iter, const double drho, const Inp
     }
 
     spinconstrain::SpinConstrain<TK>& sc = spinconstrain::SpinConstrain<TK>::getScInstance();
+
+    if constexpr (std::is_same<TK, std::complex<double>>::value)
+    {
+        if (inp.sc_lambda_strategy == "dassp")
+        {
+            // Branch: synchronous PW DASSP advances lambda once per outer SCF
+            // and always lets the normal full-PW HSolver run below.
+            if (inp.sc_scf_thr_mode == "off")
+            {
+                return false;
+            }
+            if (iter >= 1)
+            {
+                const bool use_now = inp.sc_scf_thr_mode != "threshold"
+                    || drho < inp.sc_scf_thr || sc.mag_converged();
+                if (use_now)
+                {
+                    sc.set_drho(drho);
+                    if (!sc.run_dassp_pw_step(iter, drho))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
 
     if (inp.sc_lambda_strategy == "linear_scan")
     {

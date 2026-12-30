@@ -960,6 +960,7 @@ void spinconstrain::SpinConstrain<TK>::cal_mw_from_lambda(
 
             this->cal_mi_lcao(i_step);
         }
+        ModuleBase::timer::end("spinconstrain::SpinConstrain", "cal_mw_from_lambda");
         return;
     }
     }
@@ -1185,6 +1186,7 @@ void spinconstrain::SpinConstrain<TK>::update_psi_charge(const ModuleBase::Vecto
         }
 
         this->pelec->psiToRho(*psi_t);
+        ModuleBase::timer::end("spinconstrain::SpinConstrain", "update_psi_charge");
         return;
     }
     }

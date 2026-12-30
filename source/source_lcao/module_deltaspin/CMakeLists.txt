@@ -6,6 +6,8 @@ list(APPEND objects
     lambda_loop_helper.cpp
     lambda_loop.cpp
     cal_mw_from_lambda.cpp
+    dassp_pw_step.cpp
+    dassp_lcao_step.cpp
     template_helpers.cpp
     deltaspin_lcao.cpp
     sc_parse_json.cpp

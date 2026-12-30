@@ -59,6 +59,37 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
             }
         }
 
+        if (conv_esolver && inp.sc_mag_switch && inp.sc_lambda_strategy == "dassp"
+            && (inp.basis_type == "pw" || (inp.basis_type == "lcao" && inp.nspin == 4))
+            && (inp.nspin == 2 || inp.nspin == 4))
+        {
+            // Recompute moments from the just-solved full PW wavefunctions so
+            // SCF convergence also requires the magnetic constraint target.
+            auto& sc_gate = spinconstrain::SpinConstrain<std::complex<double>>::getScInstance();
+            // Compute moments from the just-solved state for this basis.
+            if (inp.basis_type == "lcao") sc_gate.cal_mi_lcao(iter); else sc_gate.cal_mi_pw();
+            double qres = 0.0;
+            const auto& mi = sc_gate.get_Mi();
+            const auto& tm = sc_gate.get_target_mag();
+            const auto& cr = sc_gate.get_constrain();
+            for (size_t iat = 0; iat < mi.size(); ++iat)
+            {
+                for (int ic = 0; ic < 3; ++ic)
+                {
+                    // Only active constrained components enter the moment gate.
+                    if (cr[iat][ic] != 0)
+                    {
+                        qres = std::max(qres, std::abs(mi[iat][ic] - tm[iat][ic]));
+                    }
+                }
+            }
+            if (qres >= inp.sc_thr)
+            {
+                conv_esolver = false;
+                GlobalV::ofs_running << "[dassp-pw-gate] drho ok, qres=" << qres << " -> hold SCF\n";
+            }
+        }
+
         // If drho < hsolver_error in the first iter or drho < scf_thr, we
         // do not change rho.
         if (drho < hsolver_error || conv_esolver || inp.calculation == "nscf")

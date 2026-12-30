@@ -624,7 +624,7 @@ struct Input_para
     std::string sc_scf_thr_mode = "immediate"; ///< controls when the lambda loop activates: "threshold" (drho<sc_scf_thr), "immediate" (from iter>=2), or "off" (never activate)
     int sc_dir_phase1_steps = 5;    ///< number of Phase 1 iterations in direction_only two-phase strategy for collinear (nspin=2)
     double sc_drop_thr = 1e-3;      ///< threshold for lambda-loop threshold cutoff in spin-constrained DFT
-    std::string sc_lambda_strategy = "bfgs";  ///< lambda update strategy: bfgs or linear_scan
+    std::string sc_lambda_strategy = "bfgs";  ///< lambda update strategy: bfgs, linear_scan or dassp (PW)
     bool sc_direction_only = false; ///< only optimize the direction of magnetization
     // linear_scan parameters
     double sc_scan_lambda_start = 0.0;  ///< start value for lambda scan (eV/uB)

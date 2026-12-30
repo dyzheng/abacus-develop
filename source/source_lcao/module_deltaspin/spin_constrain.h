@@ -333,6 +333,14 @@ public:
 		  bool rerun = true);
 
   /**
+   * @brief One synchronous PW DASSP outer lambda step preconditioned by fresh subspace response.
+   * Returns true to run normal full-PW HSolver; false only on legacy fallback.
+   */
+  bool run_dassp_pw_step(int outer_step, double drho);
+  bool run_dassp_lcao_step(int outer_step, double drho);
+
+
+  /**
    * @brief Alternative mode: sweep lambda values linearly for energy landscape mapping.
    *
    * @details Used for debugging or plotting E(lambda) curves. Scans from

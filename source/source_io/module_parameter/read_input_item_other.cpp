@@ -210,15 +210,17 @@ When false (default), both the direction and magnitude of the magnetic moment ar
         item.type = "String";
         item.description = R"(Lambda update strategy for spin-constrained DFT:
 * bfgs: BFGS quasi-Newton method
-* linear_scan: linear sweep of lambda for testing magnetic moment response)";
+* linear_scan: linear sweep of lambda for testing magnetic moment response
+* dassp: synchronous subspace-response DASSP on PW/LCAO (one lambda step per SCF outer)";
         item.default_value = "bfgs";
         item.unit = "";
         item.availability = "sc_mag_switch is true";
         read_sync_string(input.sc_lambda_strategy);
         item.check_value = [](const Input_Item& item, const Parameter& para) {
-            if (para.input.sc_lambda_strategy != "bfgs" && para.input.sc_lambda_strategy != "linear_scan")
+            if (para.input.sc_lambda_strategy != "bfgs" && para.input.sc_lambda_strategy != "linear_scan"
+                && para.input.sc_lambda_strategy != "dassp")
             {
-                ModuleBase::WARNING_QUIT("ReadInput", "sc_lambda_strategy must be bfgs or linear_scan");
+                ModuleBase::WARNING_QUIT("ReadInput", "sc_lambda_strategy must be bfgs, linear_scan or dassp");
             }
         };
         this->add_item(item);

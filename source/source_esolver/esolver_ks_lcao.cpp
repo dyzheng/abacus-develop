@@ -481,6 +481,25 @@ void ESolver_KS_LCAO<TK, TR>::hamilt2rho_single(UnitCell& ucell, int istep, int 
 
             skip_solve = true;
         }
+        else if (ds_lambda_strat == "dassp")
+        {
+            // Branch: synchronous subspace-response DASSP on LCAO. One lambda
+            // step per outer SCF, then normal full HSolverLCAO runs below.
+            if (ds_scf_mode != "off" && iter > 1)
+            {
+                const bool use_now = ds_scf_mode != "threshold"
+                    || this->drho < ds_scf_thr || sc.mag_converged();
+                if (use_now)
+                {
+                    if constexpr (std::is_same<TK, std::complex<double>>::value)
+                    {
+                        sc.set_drho(this->drho);
+                        if (!sc.run_dassp_lcao_step(iter - 1, this->drho)) skip_solve = true;
+                    }
+                }
+            }
+            skip_solve = false;
+        }
         else if (ds_scf_mode == "off")
         {
             // "off" mode: never activate the lambda loop.
