@@ -1,0 +1,117 @@
+{
+  "common": {
+    "OMP_NUM_THREADS": 1,
+    "OPENBLAS_NUM_THREADS": 1,
+    "VECLIB_MAXIMUM_THREADS": 1,
+    "MKL_NUM_THREADS": 1,
+    "ABA_ENSEMBLE": 1,
+    "ABA_DASSP_OUTER_MIX": "off",
+    "ENS_INIT_H": 1,
+    "ENS_RELEASE": 0,
+    "ENS_CLEAR": 0,
+    "ENS_REG": 1e-9
+  },
+  "da": {
+    "env": {"ENS_EX": 0, "ENS_VERIFY": 1},
+    "profiles": [
+      {
+        "cases": ["12", "15", "16"],
+        "scf_nmax": 600,
+        "env": {
+          "ABA_DASSP_BETA": 4, "ABA_DASSP_TAU": 0.2, "ENS_CAP": 0.18,
+          "ENS_ANDERSON": 48, "ENS_START": 2, "ENS_CLEAR": 70,
+          "ENS_OCCWT": 1, "ENS_ROT": 0.07, "ENS_SAT": 0.03, "EX_KE": 0
+        }
+      },
+      {
+        "cases": ["18", "21"],
+        "scf_nmax": 1100,
+        "env": {
+          "ABA_DASSP_BETA": 4, "ABA_DASSP_TAU": 0.2, "ENS_CAP": 0.18,
+          "ENS_ANDERSON": 48, "ENS_START": 2, "ENS_CLEAR": 50,
+          "ENS_HOLD": 100, "ENS_URAMP": 50,
+          "ENS_OCCWT": 1, "ENS_ROT": 0.07, "ENS_SAT": 0.03, "EX_KE": 0
+        }
+      },
+      {
+        "cases": ["26", "27", "28"],
+        "scf_nmax": 482,
+        "env": {
+          "ABA_DASSP_BETA": 1, "ABA_DASSP_TAU": 0.45, "ENS_CAP": 0.32,
+          "ENS_ANDERSON": 22, "ENS_START": 2, "ENS_AXIS": 1
+        }
+      },
+      {
+        "cases": ["e100"],
+        "scf_nmax": 1300,
+        "env": {
+          "ABA_DASSP_BETA": 1, "ABA_DASSP_TAU": 0.45, "ENS_CAP": 0.32,
+          "ENS_ANDERSON": 22, "ENS_START": 3, "ENS_AXIS": 1
+        }
+      },
+      {
+        "cases": ["e100"],
+        "strict": true,
+        "scf_nmax": 1500,
+        "env": {
+          "ABA_DASSP_BETA": 2, "ABA_DASSP_TAU": 0.8, "ENS_CAP": 0.18,
+          "ENS_ANDERSON": 48, "ENS_START": 3, "ENS_AXIS": 1, "ENS_RELEASE": 4
+        }
+      },
+      {
+        "cases": ["50"],
+        "scf_nmax": 672,
+        "env": {
+          "ABA_DASSP_BETA": 4, "ABA_DASSP_TAU": 0.2, "ENS_CAP": 0.18,
+          "ENS_ANDERSON": 48, "ENS_START": 1
+        }
+      }
+    ]
+  },
+  "ex": {
+    "env": {"ENS_EX": 5},
+    "profiles": [
+      {
+        "cases": ["12", "15", "16"],
+        "scf_nmax": 322,
+        "env": {
+          "ABA_DASSP_BETA": 0.7, "ABA_DASSP_TAU": 0.45, "ENS_CAP": 1.41,
+          "ENS_ANDERSON": 32, "ENS_START": 1, "EX_RS": 0.01,
+          "ENS_OCCWT": 1, "ENS_ROT": 0.49, "ENS_SAT": 0.03, "EX_KE": 2
+        }
+      },
+      {
+        "cases": ["18", "21"],
+        "scf_nmax": 322,
+        "env": {
+          "ABA_DASSP_BETA": 0.7, "ABA_DASSP_TAU": 0.45, "ENS_CAP": 1.41,
+          "ENS_ANDERSON": 32, "ENS_START": 1, "ENS_REG": 1e-6, "EX_RS": 0.01,
+          "ENS_HOLD": 12, "ENS_URAMP": 12, "ENS_CLEAR": 12, "EX_AAFULL": 0,
+          "ENS_OCCWT": 1, "ENS_ROT": 0.49, "ENS_SAT": 0.00025, "EX_KE": 2
+        }
+      },
+      {
+        "cases": ["26", "27", "28", "e100"],
+        "scf_nmax": 182,
+        "env": {
+          "ABA_DASSP_BETA": 1, "ABA_DASSP_TAU": 0.45, "ENS_CAP": 0.8,
+          "ENS_ANDERSON": 16, "ENS_START": 2, "ENS_REG": 1e-6,
+          "ENS_AXIS": 1, "EX_RS": 0.01
+        }
+      },
+      {
+        "cases": ["50"],
+        "scf_nmax": 252,
+        "env": {
+          "ABA_DASSP_BETA": 2, "ABA_DASSP_TAU": 0.2, "ENS_CAP": 0.32,
+          "ENS_ANDERSON": 48, "ENS_START": 1, "EX_RS": 1
+        }
+      }
+    ]
+  },
+  "case_env": {
+    "15": {"ENS_AXIS": 1, "ENS_ALIGN": 1, "ENS_UNLOCK": 1},
+    "16": {"ENS_AXIS": 1, "ENS_ALIGN": 1, "ENS_UNLOCK": 1},
+    "21": {"ENS_AXIS": 1, "ENS_ALIGN": 1, "ENS_UNLOCK": 1}
+  }
+}

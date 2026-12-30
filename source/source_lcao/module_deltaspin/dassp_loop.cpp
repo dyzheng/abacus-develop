@@ -1744,6 +1744,11 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_lcao_inner(in
         // band contraction and generalized entropy directly from the full D.
         this->pelec->f_en.eband=ensfe::dot(Hk,Yk,wks);
         this->pelec->f_en.demet=solver.demet;
+        // Report the chemical potential of the certified constrained refill.
+        if (ensemble_certified() && (solver.ex || ensfe::option("ENS_VERIFY", 0.) != 0.))
+        {
+            this->pelec->eferm.ef = solver.efermi;
+        }
         for (int ik=0;ik<nk;++ik)
         {
             dspin_zvec t,ao;
@@ -3927,6 +3932,13 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
 {
     ModuleBase::TITLE("module_deltaspin", "run_dassp_pw_inner");
 
+    // Reject unsupported layouts before any double-precision orbital cast.
+    if ((ensfe::option("ENS_ROT", 0.) > 0. || ensfe::option("ENS_EX", 0.) != 0.)
+        && (PARAM.inp.precision != "double" || PARAM.inp.device != "cpu"))
+    {
+        throw std::invalid_argument("Moving PW DASSP requires double CPU wave functions");
+    }
+
     // Branch: only the double-precision CPU complex PW spinor path is
     // supported by the dense ensemble algebra. Unsupported layouts fall back
     // to the legacy BFGS lambda loop (never silently skip the constraint).
@@ -3978,9 +3990,8 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
         return;
     }
 
-    // Keep an internal fixed orthonormal PW subspace basis across ensemble
-    // outer steps: the split/dual state (Y, Lambda, Anderson history) lives in
-    // this basis and must not rotate when physical psi/wg are written back.
+    // Keep a separate PW frame for the split state. ENS_ROT may update
+    // this frame. Writing back physical psi/wg must not rotate it.
     static psi::Psi<std::complex<double>> fixed_psi;
     static std::vector<dspin_zvec> Dfixed;
     if (outer_step == 1)
@@ -3994,6 +4005,8 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
         Dfixed.clear();
     }
 
+
+#include "ensemble_pw_orbitals.inc"
 
     // Branch: collinear PW (nspin=2, npol=1). Pair spin-up/down k channels
     // into one block-diagonal spinor subspace so the same ensemble solver
@@ -4272,9 +4285,19 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
                     Yp[p][static_cast<size_t>(i) + static_cast<size_t>(i) * nloc]);
 
         static ensfe::Solver solver2;
+        std::vector<int> ids;
+        // Track the physical k-point index of each spin block.
+        for (int p = 0; p < npair; ++p)
+        {
+            ids.push_back(up_idx[p]);
+            ids.push_back(dn_idx[up_match[p]]);
+        }
+        adapt(solver2, solver2.ex ? solver2.physical : Yp, Hp, Wp, b2, wpair, zcomps, ids, nloc);
         solver2.advance(outer_step, Yp, Hp, Wp, b2, wpair, nloc,
-                        nelec_eff, PARAM.inp.smearing_sigma,
+                        moving_frame ? PARAM.inp.nelec : nelec_eff, PARAM.inp.smearing_sigma,
                         Occupy::gaussian_type, this->get_drho(), mi2, axis2);
+        retract(solver2);
+        move_y(solver2, Yp, zcomps, b2, wpair, ids);
         Dfixed = Yp;
         this->pelec->f_en.eband = ensfe::dot(Hp, Yp, wpair);
         this->pelec->f_en.demet = solver2.demet;
@@ -4326,7 +4349,10 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
                     const std::complex<double>* src = newpsi.data()
                         + static_cast<size_t>(ib) * dmin;
                     for (int ig = 0; ig < dmin; ++ig) dst[ig] = src[ig];
-                    const double f = std::min(1.0, std::max(0.0, evals[nsub - nbands_out + ib]));
+                    // The affine trial Y can have signed eigenvalues. The physical
+                    // audit and DA write back bounded occupations.
+                    const double value = evals[nsub - nbands_out + ib];
+                    const double f = solver2.ex && !solver2.auditing ? value : std::min(1.0, std::max(0.0, value));
                     this->pelec->wg(ks[is], ib) = wpair[p] * f;
                 }
             }
@@ -4340,6 +4366,7 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
         for (const auto& c : zcomps) mi2.push_back(this->Mi_[c.first].z);
         this->last_dassp_qres_ = ensfe::error(mi2, b2);
         pelec_pw2->psiToRho(*psi_t);
+        check_native(solver2, Yp, Wp, b2, wpair, ids);
         return;
     }
 
@@ -4559,9 +4586,10 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
     {
         b.push_back(this->target_mag_[c.first][c.second]);
     }
-    // PW subspace basis is not AO-interleaved (2*orb+spin), so the LCAO
-    // collinearity restoration is invalid here; keep the axis empty.
+    // An ordinary PW basis has no alternating spin labels.
     ensfe::Real axis_dir(3, 0.0);
+    // ENS_ALIGN arranges alternating spin labels in the local band frame.
+    if (lockaxis) axis_dir[2] = 1.;
 
     // Pass wk-weighted H and W (ensemble_scf divides H by wk internally,
     // while moments use the weighted W). Yk is the unweighted subspace D_k.
@@ -4589,10 +4617,15 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
     }
 
     static ensfe::Solver solver;
+    std::vector<int> ids4(nk);
+    for (int p = 0; p < nk; ++p) ids4[p] = p;
+    adapt(solver, solver.ex ? solver.physical : Yk, Hk, Wk, b, wks, comps, ids4, nsub);
     solver.advance(outer_step, Yk, Hk, Wk, b, wks, nsub,
                    PARAM.inp.nelec, PARAM.inp.smearing_sigma,
                    Occupy::gaussian_type, this->get_drho(), mi, axis_dir);
 
+    retract(solver);
+    move_y(solver, Yk, comps, b, wks, ids4);
     Dfixed = Yk;
     // Hk was divided by wk inside advance; it is now the unweighted pure KS
     // subspace Hamiltonian. Compute the ensemble band energy from H and D.
@@ -4638,7 +4671,10 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
             {
                 dst[ig] = src[ig];
             }
-            double f = std::min(1.0, std::max(0.0, evals[nsub - nbands_out + ib]));
+            // The affine trial Y can have signed eigenvalues. The physical
+            // audit and DA write back bounded occupations.
+            const double value = evals[nsub - nbands_out + ib];
+            const double f = solver.ex && !solver.auditing ? value : std::min(1.0, std::max(0.0, value));
             this->pelec->wg(ik, ib) = wks[ik] * f;
         }
         // Approximate band energies for output in the new orbital basis.
@@ -4673,6 +4709,7 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int 
     this->last_dassp_qres_ = ensfe::error(mi, b);
 
     pelec_pw->psiToRho(*psi_t);
+    check_native(solver, Yk, Wk, b, wks, ids4);
 }
 
 #endif // __LCAO
