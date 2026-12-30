@@ -9612,3 +9612,10 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
 - PW 同步 DASSP 受力在默认 sc_thr1e-4 下 max|ΔF| 0.0012–0.013 eV/Å，收紧 sc_thr1e-5 /
   scf_thr1e-8 后降到 0.00021–0.00088 eV/Å，属残余容差敏感性。
 - 报告：`docs/superpowers/specs/2026-12-23-dassp-energy-force-consistency.md`。
+
+## 2026-12-30 · 分数占据 DASSP 与 EX-DASSP 的可复现实验
+
+- 本轮在 c293449 的同步 PW 和 LCAO 力同步接口上集成可选方案。固定离子、单进程、CPU 双精度。保留原入口，新增测试配置从 `tools/dassp_profiles.json` 读取。
+- 修改 `ensemble_scf.inc`、`dassp_loop.cpp`、`chgmixing.cpp`、`dftu_pw.cpp`，新增 `ensemble_pw_orbitals.inc`。修正移动 PW 共线密度被额外混合、LCAO 最终费米能仍沿用初值、未到目标 U 就可能验收的问题。EX 先更新仿射变量，在独立的 H(D) 帧复核真实物理态及约束场。保留 last_lam 供上游使用。本轮未检验力。
+- 新增 `tools/dassp_inputs.py`、`tools/dassp_profiles.py`、`tools/dassp_check.py`、`tools/test_dassp_profiles.py`。十例各运行两种方案，首轮 20/20 通过物理检查。未启用 ensemble 的 #12 仍走同步 PW，16 次 SCF 收敛。
+- [本轮设置、验收、复测表和后续对照](2026-12-30-dassp-tuned-ex.md) · [本轮原生数据](dassp-tuned-native.csv) · [历史参数参考](dassp-tuned-reference.csv)。建议从 e100 单变量扫 cap，再做固定成本的跨机器复现和力验证。

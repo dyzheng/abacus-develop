@@ -759,6 +759,16 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
                         dassp_handled = dassp_outer_mix_rho(chr, p_chgmix, iter, drho);
                     }
                 }
+                // With a moving collinear frame H must consume exactly the
+                // density emitted by the ensemble step. A Broyden update
+                // here would change the state used for the next residual.
+                if (legacy_ens && inp.nspin == 2 && PARAM.inp.basis_type == "pw"
+                    && inp.sc_mag_switch && inp.sc_lambda_strategy == "dassp"
+                    && dassp_env_double("ENS_ROT", 0.0) > 0.0
+                    && dassp_env_string("ABA_DASSP_OUTER_MIX") == "off")
+                {
+                    dassp_handled = true;
+                }
                 if (!dassp_handled)
                 {
                     p_chgmix->mix_rho(&chr); // update chr->rho by mixing
