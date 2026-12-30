@@ -97,7 +97,7 @@ struct Solver
     double moved_y=0,moved_l=0;
     std::vector<Real> saved_f,init_f;
     int partial=0;
-    Real axis;
+    Real axis,last_lam;
     double removed=0;
     // Optional collinearity symmetry restoration on these particular no-SOC,
     // antiparallel fixtures. Leave H(D) and the entire KKT test unprojected.
@@ -313,7 +313,7 @@ struct Solver
                 dspin_diag_hermitian_flat(d[k],init_f[k],u,n);
                 std::reverse(init_f[k].begin(),init_f[k].end());
             }
-            y=d; project(y,ops,w,b);
+            y=d; last_lam=project(y,ops,w,b);
             l=h;
             for (auto& block:l) for (auto& z:block) z*=-option("ENS_INIT_H",0.);
             std::ofstream os("ensemble.tsv");
@@ -328,6 +328,7 @@ struct Solver
             const double roundtrip=distance(prev_d,d,w);
             Mat g=h; axpy(g,1,l); axpy(g,beta,y); axpy(g,-beta,d);
             Real lam=project(g,ops,w,Real(b.size(),0.));
+            last_lam=lam;
             const double eta=abb(g,w),station=norm(g,w);
             const auto m=moments(d,ops);
             const double q=error(m,b),qm=error(mi,b);

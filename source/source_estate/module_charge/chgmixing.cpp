@@ -645,21 +645,52 @@ void module_charge::chgmixing_ks(const int iter, // scf iteration number
         // Branch: DASSP nspin=4 joint convergence gate. A converged density
         // residual alone is not sufficient when the latest fixed-H constraint
         // solve still violates sc_thr.
-        const bool ensemble_pw_applicable = std::getenv("ABA_ENSEMBLE") != nullptr
-            && PARAM.inp.basis_type == "pw" && (inp.nspin == 2 || inp.nspin == 4);
+        const bool legacy_ens = std::getenv("ABA_ENSEMBLE") != nullptr
+            || (PARAM.inp.basis_type == "pw"
+                && std::getenv("PW_DASSP_MODE") != nullptr
+                && std::string(std::getenv("PW_DASSP_MODE")) == "ensemble");
+        const bool pw_sync_dassp = PARAM.inp.basis_type == "pw"
+            && inp.sc_lambda_strategy == "dassp" && !legacy_ens;
         if (conv_esolver && PARAM.inp.sc_mag_switch
             && inp.sc_lambda_strategy == "dassp"
-            && (inp.nspin == 4 || ensemble_pw_applicable))
+            && (inp.nspin == 4 || legacy_ens || pw_sync_dassp))
         {
             spinconstrain::SpinConstrain<std::complex<double>>& sc_gate
                 = spinconstrain::SpinConstrain<std::complex<double>>::getScInstance();
-            // Require a completed occupation, KKT and alignment audit before accepting the frame.
-            if ((std::getenv("ABA_ENSEMBLE") && !ensemble_certified())
-                || sc_gate.get_last_dassp_qres() >= inp.sc_thr)
+            // Recompute moments from the just-solved full PW orbitals so the
+            // gate never accepts a one-step-lagged residual.
+            double qres = sc_gate.get_last_dassp_qres();
+            bool cert_ok = true;
+            if (pw_sync_dassp)
+            {
+                sc_gate.cal_mi_pw();
+                qres = 0.0;
+                const auto& mi = sc_gate.get_Mi();
+                const auto& tm = sc_gate.get_target_mag();
+                const auto& cr = sc_gate.get_constrain();
+                for (size_t iat = 0; iat < mi.size(); ++iat)
+                {
+                    for (int ic = 0; ic < 3; ++ic)
+                    {
+                        // Only constrained components enter the moment gate.
+                        if (cr[iat][ic] != 0)
+                        {
+                            qres = std::max(qres, std::abs(mi[iat][ic] - tm[iat][ic]));
+                        }
+                    }
+                }
+                sc_gate.set_last_dassp_qres(qres);
+            }
+            else
+            {
+                cert_ok = !(legacy_ens && !ensemble_certified());
+            }
+            if (!cert_ok || qres >= inp.sc_thr)
             {
                 conv_esolver = false;
                 GlobalV::ofs_running
-                    << "[dassp-outer] density_ok=1 constraint_ok=0 -> hold SCF\n";
+                    << "[dassp-outer] density_ok=1 constraint_ok=0 qres="
+                    << qres << " -> hold SCF\n";
             }
         }
 

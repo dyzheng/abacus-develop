@@ -9490,3 +9490,125 @@ A 组能力展示 8 项（约束 SCF/驻点力/relax/场能量/应力/物理链/
   因固定子空间截断约 -6298 eV（旧 PW 约 -6369 eV）；nspin2 PW 默认 198 步
   q≈3.3e-3 未过门，ENS_PW_SUB=150 时 ETOT≈-6367.9 eV。详见
   `docs/superpowers/specs/2026-12-23-dassp-ensemble-pw-support.md`。
+
+## 2026-12-23 (S6.177): PW ensemble 扩展测试汇总
+
+- 新增 `docs/superpowers/specs/2026-12-23-dassp-pw-ensemble-more-tests.md`。
+- 补跑：LCAO 28_XY 收敛回归（54.24 s，ETOT -6777.7010311）；PW nspin4
+  15/16/21(DFT+U)、PW nspin2 12/18(DFT+U)、ENS_PW_SUB=100/150 对照。
+- 结果：PW 路径均无崩溃/回退，nspin2 门控正确 hold；但固定子空间使 PW ETOT
+  偏低约 63–71 eV，15_orig 398 步 KKT 仍 8.32e-6 未过门；ENS_PW_SUB 可将
+  ETOT 拉近至旧参考约 1.3–9 eV 内但残差更慢。严格性/能量问题与下一步见该文档。
+
+## 2026-12-23 (S6.178): PW ensemble 第二轮测试（LCAO 回归、xyz/DFT+U、参数扫描）
+
+- 新增 `docs/superpowers/specs/2026-12-23-dassp-pw-ensemble-test-round2.md`。
+- LCAO 27_Z / 26_XYZ 回归均 CONVERGED（58/66 s，ETOT 与基线一致）。
+- PW nspin4：14_XYZ 与 15 z-only 均能约束到目标（但 baseline 未过门）；
+  `β=2, init_h=0, Anderson40` 使 15_orig 120 步/50 s、16_XY 123 步/52 s
+  过门（KKT<1e-6）。PW nspin4+DFT+U 21：`β=2, init_h=1, Anderson22` 127 步
+  过门；但 nspin2 上该组合均恶化，基线 β1/init_h1/And22 相对最好。
+- 能量仍受固定 PW 子空间截断影响（约差 60–70 eV），下一步需全空间/自适应子空间。
+
+## 2026-12-23 (S6.179): 新旧算法 DRHO/结构 HTML 看板
+
+- 新增自包含 HTML 看板
+  `docs/superpowers/specs/2026-12-23-dassp-ensemble-dashboard.html`：
+  包含 5 个难收敛体系的晶体结构 SVG、旧 DeltaSpin 与新 ensemble 的 DRHO–SCF/outer
+  步数对数曲线（支持 hover 数值）、收敛状态/ETOT 对照表和参数状态卡片。
+
+## 2026-12-23 (S6.180): 看板补充新 ensemble 可收敛案例
+
+- 更新 `docs/superpowers/specs/2026-12-23-dassp-ensemble-dashboard.html`：
+  将面板拆成“难收敛体系”和“新 ensemble 可收敛案例”两部分；补充 LCAO Fe2
+  28/27/26（112/112/125 步完整收敛）以及 PW nspin4 15/16/21 调参后收敛案例
+  （120/123/127 步），并保留旧 BFGS 的 DRHO 曲线对照。
+
+## 2026-12-23 (S6.181): LCAO Fe2 ecut100 参数扫描并更新看板
+
+- 对旧 BFGS 可收敛的 LCAO Fe2 S4 ecut100 target±2 算例做 10 组参数扫描
+  （β、τ、cap、init_h、Anderson 深度）；所有配置在已测预算内均未通过完整
+  KKT/分裂门控。最佳 b1_i0_a40（β1/init_h0/And40）135 步 KKT≈2.97e-3，
+  b2_i1_a22 136 步 KKT≈2.92e-3；baseline 84 步 KKT≈1.05e-2；tau02cap01/
+  a80/i1a40/a80 等其余配置 KKT 约3e-3~1.5e-2。
+- 更新 `docs/superpowers/specs/2026-12-23-dassp-ensemble-dashboard.html`：
+  新增“LCAO Fe2 S4 ecut100 参数扫描”宽卡片（结构、4 条 DRHO 曲线、10 组参数
+  对照表）；port 8080 静态服务直接指向该文件。
+
+## 2026-12-23 (S6.182): LCAO ecut100 β4/τ.2 参数验证
+
+- 按建议对 LCAO Fe2 S4 ecut100 target±2 测试 `β=4, τ=.2` 及不同 cap/Anderson/
+  init_h/axis 配置（共追加约12组，累计22组）：`cap=.15` 最好，230 步后
+  `drho=2.12e-5, q=2.24e-5, KKT=3.14e-3, split=8.15e-5`，仍未过 `KKT<1e-6`；
+  `cap=.1` KKT=5.93e-3，`cap=.05/.02` 更差；关闭/增加 Anderson、init_h=0、
+  关闭 axis 也均未改善。旧 BFGS 仍 27 步收敛。
+- 更新看板参数扫描卡片，加入 β4/τ.2/cap.15 曲线及 β4 系列代表性配置行。
+
+## 2026-12-23 (S6.183): LCAO ecut100 β4/τ.2/cap.15 延长至 1000 步
+
+- 延长测试 `scf_nmax=1000`，OMP8，998 split updates / 847 s，仍未收敛：
+  `drho=1.26e-6, q=2.59e-6, KKT=1.98e-4, split=5.62e-6`，
+  `ETOT=-6773.0880697 eV`。
+- 相比 230 步 KKT 3.14e-3 持续下降约16倍，但距 1e-6 仍约200倍；按衰减趋势需
+  数千步。看板已加入 999 点 DRHO 曲线与结果行；详见
+  `docs/superpowers/specs/2026-12-23-dassp-lcao-ecut100-1000steps.md`。
+
+## 2026-12-23 (S6.184): 看板加入 LCAO ecut100 算法收敛性重评估结论
+
+- 更新 `docs/superpowers/specs/2026-12-23-dassp-ensemble-dashboard.html`：
+  在页面顶部新增可直接展示的结论区，包含公式结构、三层收敛对照（能量/磁矩、
+  Split/KKT、独立 KS 回填）、0–1000 步残差演化图与 verify.tsv 回填误差图，以及
+  5 个优化方向（响应预条件、自适应 β/τ、安全 Anderson/BB、分层门控、降维共识）。
+- 明确结论：该 LCAO 体系无证据显示数值不稳定；新 DASSP 暴露的是慢模/预条件/
+  加速鲁棒性不足，但当前独立回填仍约 1e-2，确未自洽，门控 hold 正确。
+
+## 2026-12-23 (S6.185): 补充完整文字版分析页面并置顶看板入口
+
+- 用户反馈未在看板中看到完整分析内容。除原顶部摘要外，新增完整详细分析区
+  `id="dassp-full-analysis"` 及看板头部直达按钮，并新增独立分析页面：
+  `docs/superpowers/specs/2026-12-23-dassp-lcao100-analysis.html`（8080 映射为
+  `/analysis.html`），含全部公式、三层收敛、verify.tsv 数据、独立回填曲线和
+  6 条优先优化方向，避免浏览器缓存/定位遗漏。
+
+## 2026-12-23 (S6.186): PW DASSP 改为同步单外环 λ 步并全面测试通过
+
+- 按“子空间用于响应、全 PW HSolver 用于状态”的建议实现
+  `dassp_pw_step.cpp` / `run_dassp_pw_step`：新鲜子空间 H0_sub/W_sub，Q_sub 全局电子数
+  展宽求占据，m×m 有限差分 J_sub 正则化求逆，一步 `alpha/trust` λ 更新后返回
+  `skip_solve=false` 走正常全空间 HSolver。
+- `sc_lambda_strategy=dassp` 在 PW 上默认使用该同步模式；固定子空间 matrix ensemble
+  仅在 `ABA_ENSEMBLE=1` 或 `PW_DASSP_MODE=ensemble` 时启用。
+- `chgmixing.cpp` 同步门控在候选收敛帧重新用刚解出的 ψ/wg 调 `cal_mi_pw()`，要求受约束
+  磁矩最大残差 `< sc_thr`。
+- 调试要点：牛顿残差必须与 J_sub 同处当前 H_t（使用 Q_sub(λ_t)-b），不能混用上一轮
+  H 的 ψ 的 Mi；默认 trust/alpha 改为 `0.2 Ry/uB`、`1.0`。
+- 干净 OMP4/kpar1 顺序测试 12/15/16/14/18/21 **6/6 CONVERGED**；HSolver 调用次数 ==
+  SCF 步数（无内层 BFGS）；ETOT 差 5/6 ≤0.033 meV（18 最大 0.318 meV）；wall 比
+  1.05–1.33x（5/6）与 2.84x（14_XYZ，37 vs 12 步）。LCAO 28 回归通过。
+- 报告：`docs/superpowers/specs/2026-12-23-dassp-pw-synchronous-step-implementation.md`；
+  看板顶部新增该 6 算例的收敛结果卡片。
+
+## 2026-12-23 (S6.187): LCAO ecut100 直线下降根因与提高 cap 收敛验证
+
+- 1000 步 cap0.15 数据：eta 在 101–998 步 100% 被 cap=0.15 截断；最后 300 步 KKT 步间比
+  p10/p50/p90=0.99565/0.99572/0.99584，KKT/drho/split 同步几何收缩（ρ≈0.9957），解释半对数直线。
+- 固定 β4/τ.2/init_h1/And22/axis，仅提高 ENS_CAP：
+  - cap0.6 在 191 split / scf192（SCF#193）通过完整门控（165 s OMP8），KKT=8.35e-7，
+    ETOT=-6773.0880774318（与旧 BFGS 差 4.9e-7 eV），Mi=±1.9999998；
+  - cap0.5 同样在 192 split 收敛（167 s）；cap0.8/1.2 出现过冲/未收敛，存在最优 cap 区间。
+- 看板扫描卡片已更新加入 cap0.5/0.6 CONVERGED 曲线和 cap0.8 过冲曲线/结果行；原始文件
+  映射到 8080 的 `/cap06_ensemble.tsv`、`/cap06_running_scf.log`。
+
+## 2026-12-23 (S6.188): 能量一致但受力不一致的核查与 LCAO ensemble 力同步修复
+
+- 实测 LCAO Fe2 ecut100 均收敛：能量一致（差 μeV），但修复前受力新为 +0.0586、旧约
+  -0.041（eV/Å）反向；test_force 分解显示 OVERLAP 力差 0.1016（主因）、DeltaSpin 力差
+  0.001805（次因，新为0）、Magnetic force 新为0。根因是 ensemble 只写 DMK/DMR 而未同步
+  psi/wg/ekb 给 Pulay cal_edm，且 lambda_ 保持0。
+- 修复：Solver 保存 `last_lam` 并导出至 `dassp_force_lambda_`；`cal_force` 在 ensemble
+  已认证收敛时用 H_eff(λ_force) 做一次受力专用最终 HSolver 同步，算完力恢复原
+  lambda/penalty/f_en（不进 SCF 循环）。修复后 OVERLAP 差 1.6e-6、DeltaSpin 力差 6.1e-9，
+  总力 Fe1 新 -0.041160 与旧重复参考 -0.04088/-0.04137 同量级（差 ~3e-4 eV/Å）。
+- PW 同步 DASSP 受力在默认 sc_thr1e-4 下 max|ΔF| 0.0012–0.013 eV/Å，收紧 sc_thr1e-5 /
+  scf_thr1e-8 后降到 0.00021–0.00088 eV/Å，属残余容差敏感性。
+- 报告：`docs/superpowers/specs/2026-12-23-dassp-energy-force-consistency.md`。

@@ -5,6 +5,7 @@
 #include "source_cell/module_neighbor/sltk_atom_arrange.h"
 #include "source_estate/elecstate_tools.h"
 #include "source_lcao/module_deltaspin/spin_constrain.h"
+#include "source_lcao/module_deltaspin/ensemble_gate.h"
 #include "source_lcao/module_deltaspin/deltaspin_lcao.h"
 #include "source_lcao/dftu_lcao.h"
 #include "source_lcao/hs_matrix_k.hpp" // there may be multiple definitions if using hpp
@@ -599,6 +600,39 @@ void ESolver_KS_LCAO<TK, TR>::cal_force(UnitCell& ucell, ModuleBase::matrix& for
 
     deepks.dpks_out_type = "tot";  // for deepks method
 
+    // Branch: matrix-ensemble SCF writes DMK/DMR but leaves lambda_, psi/wg/ekb
+    // from the last regular HSolver. Force Pulay EDM and DeltaSpin force need
+    // the same effective constrained H; do one post-convergence H_eff solve for
+    // force evaluation only, then restore energy/lambda bookkeeping.
+    bool polish_dassp_force = false;
+    std::vector<ModuleBase::Vector3<double>> dassp_lam_force;
+    auto& sc_force = spinconstrain::SpinConstrain<TK>::getScInstance();
+    if constexpr (std::is_same<TK, std::complex<double>>::value)
+    {
+        polish_dassp_force = (PARAM.inp.sc_mag_switch
+            && PARAM.inp.sc_lambda_strategy == "dassp"
+            && std::getenv("ABA_ENSEMBLE") != nullptr
+            && ensemble_certified() && sc_force.get_dassp_force_lambda(dassp_lam_force)
+            && static_cast<int>(dassp_lam_force.size()) == ucell.nat);
+    }
+    auto lambda_saved_f = sc_force.get_sc_lambda();
+    auto penalty_saved_f = sc_force.get_sc_penalty();
+    auto f_en_saved_f = this->pelec->f_en;
+    if (polish_dassp_force)
+    {
+        sc_force.set_lambda(dassp_lam_force);
+        sc_force.set_penalty(std::vector<ModuleBase::Vector3<double>>(
+            ucell.nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0)));
+        sc_force.sync_dassp_lambda_operator();
+        hsolver::HSolverLCAO<TK> hsolver_force(&(this->pv), PARAM.inp.ks_solver);
+        hsolver_force.solve(static_cast<hamilt::Hamilt<TK>*>(this->p_hamilt), this->psi[0], this->pelec,
+                            *this->dmat.dm, this->chr, PARAM.inp.nspin, false);
+        this->dmat.dm->cal_DMR();
+        LCAO_domain::dm2rho(this->dmat.dm->get_DMR_vector(),
+                            PARAM.inp.nspin, &this->chr);
+        this->pelec->f_en = f_en_saved_f;
+    }
+
     fsl.getForceStress(ucell, PARAM.inp.cal_force, PARAM.inp.cal_stress, 
                        PARAM.inp.test_force, PARAM.inp.test_stress,
                        this->gd, this->pv, this->pelec, this->dmat, this->psi,
@@ -606,6 +640,13 @@ void ESolver_KS_LCAO<TK, TR>::cal_force(UnitCell& ucell, ModuleBase::matrix& for
                        this->locpp, this->sf, this->kv,
                        this->pw_rho, this->solvent, this->dftu, this->deepks,
                        this->exx_nao, &ucell.symm);
+    if (polish_dassp_force)
+    {
+        sc_force.set_lambda(lambda_saved_f);
+        sc_force.set_penalty(penalty_saved_f);
+        sc_force.sync_dassp_lambda_operator();
+        this->pelec->f_en = f_en_saved_f;
+    }
 
     // delete RA after cal_force
     this->RA.delete_grid();

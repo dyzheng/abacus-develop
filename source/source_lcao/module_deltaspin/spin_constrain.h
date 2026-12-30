@@ -343,6 +343,25 @@ public:
    * OnsiteProjector becp matrices for the atomic moment constraints.
    */
   void run_dassp_pw_inner(int outer_step);
+  /**
+   * @brief One synchronous PW DASSP outer step (subspace-preconditioned lambda update).
+   *
+   * Returns true when the caller should run its normal full-PW HSolver once;
+   * returns false only if an unsupported layout was handled by legacy fallback.
+   */
+  bool run_dassp_pw_step(int outer_step, double drho);
+  void sync_dassp_lambda_operator();
+
+  void set_dassp_force_lambda(const std::vector<ModuleBase::Vector3<double>>& v)
+  {
+      dassp_force_lambda_ = v;
+      dassp_force_lambda_valid_ = true;
+  }
+  bool get_dassp_force_lambda(std::vector<ModuleBase::Vector3<double>>& v) const
+  {
+      v = dassp_force_lambda_;
+      return dassp_force_lambda_valid_;
+  }
 
   /**
    * @brief DASSP SCF-level single-loop entry (skeleton, multi-session refactor).
@@ -982,6 +1001,8 @@ public:
     bool dassp_dense_J_valid_ = false;
     /// Latest dense-lambda qres reported to the outer SCF diagnostics.
     double last_dassp_qres_ = 0.0;
+    std::vector<ModuleBase::Vector3<double>> dassp_force_lambda_;
+    bool dassp_force_lambda_valid_ = false;
     /// State-dependent penalty potential coefficients (Ry/uB), kept separate
     /// from lambda_ so that the DeltaSpin operator can apply the absolute
     /// total coefficient lambda_ + penalty_ without corrupting lambda_save.

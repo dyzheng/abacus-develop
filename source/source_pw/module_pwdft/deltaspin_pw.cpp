@@ -2,6 +2,7 @@
 #include "source_lcao/module_deltaspin/spin_constrain.h"
 #include "source_estate/module_charge/charge_mixing.h"
 #include "source_io/module_parameter/parameter.h"
+#include <string>
 
 namespace pw
 {
@@ -25,17 +26,46 @@ bool run_deltaspin_lambda_loop(const int iter,
         return true;
     }
 
-    if (std::getenv("ABA_ENSEMBLE") != nullptr && inp.sc_lambda_strategy == "dassp")
+    if (inp.sc_lambda_strategy == "dassp")
     {
-        // Branch: PW ensemble single loop starts after the initial KS solve
-        // (iter=0 in the caller's 1-based SCF numbering has no psi yet).
+        const bool legacy_ens = std::getenv("ABA_ENSEMBLE") != nullptr
+            || (std::getenv("PW_DASSP_MODE") != nullptr
+                && std::string(std::getenv("PW_DASSP_MODE")) == "ensemble");
+        if (legacy_ens)
+        {
+            // Branch: opt-in legacy matrix ensemble in fixed PW subspace
+            // (kept only for comparison/regression).
+            if (iter >= 1)
+            {
+                sc.set_drho(drho);
+                sc.run_dassp_pw_inner(iter);
+                if (!sc.mag_converged()) { sc.set_mag_converged(true); }
+                return true;
+            }
+            return false;
+        }
+
+        // Branch: new synchronous PW DASSP: one subspace-preconditioned lambda
+        // step per outer SCF iteration, followed by the normal full-PW HSolver.
+        if (inp.sc_scf_thr_mode == "off")
+        {
+            return false;
+        }
         if (iter >= 1)
         {
-            sc.set_drho(drho);
-            sc.run_dassp_pw_inner(iter);
-            if (!sc.mag_converged()) { sc.set_mag_converged(true); }
-            return true;
+            const bool use_now = inp.sc_scf_thr_mode != "threshold"
+                || drho < inp.sc_scf_thr || sc.mag_converged();
+            if (use_now)
+            {
+                sc.set_drho(drho);
+                if (!sc.run_dassp_pw_step(iter, drho))
+                {
+                    // Fallback lambda loop already updated psi/charge.
+                    return true;
+                }
+            }
         }
+        // Never skip the normal full-PW HSolver for synchronous DASSP.
         return false;
     }
 

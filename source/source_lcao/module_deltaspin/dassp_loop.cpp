@@ -1759,6 +1759,16 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_lcao_inner(in
         mi.clear();
         for (auto c:comps) mi.push_back(this->Mi_[c.first][c.second]);
         this->last_dassp_qres_=ensfe::error(mi,b);
+        std::vector<ModuleBase::Vector3<double>> lforce(
+            nat, ModuleBase::Vector3<double>(0.0, 0.0, 0.0));
+        if (static_cast<int>(solver.last_lam.size()) == mcon)
+        {
+            for (int a = 0; a < mcon; ++a)
+            {
+                lforce[comps[a].first][comps[a].second] = solver.last_lam[a];
+            }
+            this->set_dassp_force_lambda(lforce);
+        }
         return;
     }
 
@@ -3900,6 +3910,17 @@ void spinconstrain::SpinConstrain<std::complex<double>>::run_alm_scf_step(int it
                          << " k=" << k0 << "\n";
 }
 
+
+template <>
+void spinconstrain::SpinConstrain<std::complex<double>>::sync_dassp_lambda_operator()
+{
+    if (this->p_operator != nullptr)
+    {
+        static_cast<hamilt::DeltaSpin<hamilt::OperatorLCAO<
+            std::complex<double>, std::complex<double>>>*>(this->p_operator)
+            ->update_lambda();
+    }
+}
 
 template <>
 void spinconstrain::SpinConstrain<std::complex<double>>::run_dassp_pw_inner(int outer_step)
